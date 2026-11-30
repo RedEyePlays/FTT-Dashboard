@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import React from 'react';
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createRoot } from 'react-dom/client';
 import { act } from 'react';
 import { InventoryView } from './InventoryView';
@@ -56,6 +56,14 @@ const view = (props: Partial<React.ComponentProps<typeof InventoryView>> = {}) =
 const searchBox = (host: HTMLElement) =>
   host.querySelector('input[placeholder^="Scan or search"]') as HTMLInputElement;
 
+/**
+ * Type into the search box and let the filter catch up.
+ *
+ * The box updates on every character; the 140 ms debounce is what keeps the
+ * 50-row grid off the keystroke (see InventoryView.perf.test.tsx). A test that
+ * typed and read the table in the same tick would be asserting on the
+ * PREVIOUS query's rows.
+ */
 const type = (host: HTMLElement, value: string) => {
   const box = searchBox(host);
   act(() => {
@@ -63,6 +71,7 @@ const type = (host: HTMLElement, value: string) => {
     setter.call(box, value);
     box.dispatchEvent(new Event('input', { bubbles: true }));
   });
+  act(() => { vi.advanceTimersByTime(200); });
 };
 
 const pressEnter = (host: HTMLElement) => {
@@ -75,7 +84,8 @@ const noteText = (host: HTMLElement) =>
   Array.from(host.querySelectorAll('span')).map(s => s.textContent || '')
     .find(t => t.includes('outside your current filter'));
 
-beforeEach(() => { localStorage.clear(); });
+beforeEach(() => { localStorage.clear(); vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
 
 describe('InventoryView: scanning an IMEI finds the device', () => {
   it('matches a stored IMEI written with spaces from a plain scan', () => {

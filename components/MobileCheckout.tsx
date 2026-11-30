@@ -60,7 +60,12 @@ const STEPS = ['Items', 'Cart', 'Customer', 'Payment', 'Done'];
 export const MobileCheckout: React.FC<Props> = (props) => {
   const cx = useCheckout(props);
   const { onDirtyChange } = props;
-  useEffect(() => { onDirtyChange?.(cx.cart.length > 0); }, [cx.cart.length, onDirtyChange]);
+  // Tell App whether there is an unsaved cart. Keyed on the CART, not on the
+  // callback: App passes an inline arrow, so including it re-ran this on every
+  // render — an extra App state write per keystroke, for a value that had not
+  // changed. Same class of mistake as the dialog focus bug (PR #241).
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { onDirtyChange?.(cx.cart.length > 0); }, [cx.cart.length]);
   const [step, setStep] = useState(0); // 0..4
   const [pick, setPick] = useState<null | 'device' | 'accessory'>(null);
   const [showCustom, setShowCustom] = useState(false);

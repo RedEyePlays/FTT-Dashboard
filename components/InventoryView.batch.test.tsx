@@ -70,6 +70,22 @@ const typeInto = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => 
   });
 };
 
+/**
+ * Type into the search box and let the 140 ms filter debounce settle.
+ *
+ * The wipe-on-filter now fires when the search SETTLES rather than on the
+ * first character — a consequence of moving the filter off the keystroke
+ * (InventoryView.perf.test.tsx), and a slightly better one: a hand-ticked
+ * selection no longer disappears halfway through a word.
+ */
+const searchAndSettle = (v: ReturnType<typeof mount>, text: string) => {
+  vi.useFakeTimers();
+  try {
+    typeInto(searchBox(v), text);
+    act(() => { vi.advanceTimersByTime(200); });
+  } finally { vi.useRealTimers(); }
+};
+
 const pressEnter = (el: Element) => act(() => {
   el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
 });
@@ -230,7 +246,7 @@ describe('ticking rows by hand keeps the old behaviour', () => {
     const v = mount(view());
     tick(v);
     expect(v.text()).toContain('1 selected');
-    typeInto(searchBox(v), 'Pixel');
+    searchAndSettle(v, 'Pixel');
     expect(v.text()).not.toContain('1 selected');
     v.unmount();
   });
@@ -249,7 +265,7 @@ describe('ticking rows by hand keeps the old behaviour', () => {
     click(v.button('Add 1 to selection'));
     click(v.button('Clear'));
     tick(v, 2);
-    typeInto(searchBox(v), 'Pixel');
+    searchAndSettle(v, 'Pixel');
     expect(v.text()).not.toMatch(/\d+ selected/);
     v.unmount();
   });

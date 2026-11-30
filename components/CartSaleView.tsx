@@ -66,7 +66,12 @@ export const CartSaleView: React.FC<Props> = (props) => {
   // Balance, the Layaways list) is a separate, dedicated surface.
   const [layawayToggle, setLayawayToggle] = useState(false);
   const { onDirtyChange } = props;
-  React.useEffect(() => { onDirtyChange?.(cx.cart.length > 0); }, [cx.cart.length, onDirtyChange]);
+  // Tell App whether there is an unsaved cart. Keyed on the CART, not on the
+  // callback: App passes an inline arrow, so including it re-ran this on every
+  // render — an extra App state write per keystroke, for a value that had not
+  // changed. Same class of mistake as the dialog focus bug (PR #241).
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  React.useEffect(() => { onDirtyChange?.(cx.cart.length > 0); }, [cx.cart.length]);
   const {
     customers, cart, picker, setPicker, search, setSearch, confirmed,
     platformName, setPlatformName, platformFeePercent, setPlatformFeePercent,

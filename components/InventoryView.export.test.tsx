@@ -113,6 +113,22 @@ const exportVia = (v: ReturnType<typeof mount>, entry: 'tab' | 'everything' | 'o
   click(target);
 };
 
+/**
+ * Let the search debounce settle. The box updates per character; the filter
+ * (and so what the export writes) follows 140 ms later — see
+ * InventoryView.perf.test.tsx for why.
+ */
+const settleSearch = () => act(() => { vi.advanceTimersByTime(200); });
+/**
+ * Fake timers are installed PER TEST rather than in beforeEach: the
+ * round-trip import tests in this file await a real FileReader, which never
+ * resolves under them.
+ */
+const withFakeTimers = (run: () => void) => {
+  vi.useFakeTimers();
+  try { run(); } finally { vi.useRealTimers(); }
+};
+
 const rowsOf = (d: Download) => d.text.split('\n').slice(1).filter(Boolean);
 const headersOf = (d: Download) => d.text.split('\n')[0].split(',').map(h => h.replace(/"/g, ''));
 
@@ -175,7 +191,7 @@ describe('exporting a tab exports that tab', () => {
     v.unmount();
   });
 
-  it('the search box narrows the file, because it narrows the screen', () => {
+  it('the search box narrows the file, because it narrows the screen', () => withFakeTimers(() => {
     const v = mount(view({ inventory: MIXED, section: 'laptops' }));
     const search = Array.from(v.host.querySelectorAll('input'))
       .find(i => (i.getAttribute('placeholder') || '').toLowerCase().includes('search')) as HTMLInputElement;
@@ -184,11 +200,12 @@ describe('exporting a tab exports that tab', () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'Pavillion');
       search.dispatchEvent(new Event('input', { bubbles: true }));
     });
+    settleSearch();
     exportVia(v, 'tab');
     expect(rowsOf(downloads[0])).toHaveLength(1);
     expect(downloads[0].text).toContain('LAP-2');
     v.unmount();
-  });
+  }));
 
   it('is named for what it contains, so three in a downloads folder are tellable apart', () => {
     for (const [section, expected] of [['laptops', 'laptops'], ['sold', 'sold'], ['accessories', 'accessories']] as const) {
@@ -530,16 +547,17 @@ describe('the offer sheet is safe to send', () => {
     v.unmount();
   });
 
-  it('respects the search box', () => {
+  it('respects the search box', () => withFakeTimers(() => {
     const v = mount(view({ inventory: COSTED, section: 'laptops' }));
     const box = v.host.querySelector('input[placeholder]') as HTMLInputElement;
     const setNative = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!;
     act(() => { setNative.call(box, 'Pavillion'); box.dispatchEvent(new Event('input', { bubbles: true })); });
+    settleSearch();
     exportVia(v, 'offer');
     expect(rowsOf(downloads[0])).toHaveLength(1);
     expect(downloads[0].text).toContain('LAP-2');
     v.unmount();
-  });
+  }));
 
   it('EXPORTS THE SELECTION when there is one — across tabs, as a batch is built', () => {
     const v = mount(view({ inventory: COSTED, section: 'laptops' }));

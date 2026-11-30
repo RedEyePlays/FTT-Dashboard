@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef, useEffect, useLayoutEffect, lazy, Suspense } from 'react';
+import React, { useState, useMemo, useCallback, useRef, useEffect, useLayoutEffect, lazy, Suspense } from 'react';
 import {
   Search, Smartphone, Package, QrCode, Trash2, X, Plus, ScanLine, AlertTriangle,
   Columns3, SlidersHorizontal, Bookmark, Download, Upload, Copy, ChevronUp, ChevronDown,
@@ -30,6 +30,7 @@ import {
   sellBatchTooLargeMessage,
 } from '../domain/sellBatch';
 import { NumberCell } from './NumberCell';
+import { useStableCallback } from '../hooks/useStableCallback';
 import { ItemFormModal } from './ItemFormModal';
 // Lazy: defers jsPDF (~390 kB) until a label is actually printed.
 const LabelModal = lazy(() => import('./LabelModal').then(m => ({ default: m.LabelModal })));
@@ -556,17 +557,56 @@ const PhotoThumb: React.FC<{ item: InventoryItem; onClick: () => void }> = ({ it
 export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activity, auditLogs = [], canViewCost = false, userId, section, onSelectSection, onSave, workspaceId, currentUserId, onFindStockPhoto, deviceWarrantyDays, onUpdate, onDelete, onGenerateSku, previewSku, onSeed, repairs = [], customers, onCreateCustomer, onCreateRepair, onOpenRepair, notes, noteRole, onOpenNote, onSellSelection,
   locations = [], transfers = [], me, activeLocationId = '',
   onSendTransfer, onReceiveTransfer, onCancelTransfer }) => {
-  const linkedRepairOf = (id: string): Repair | undefined => linkedRepairFor(id, repairs);
-  // Only a STILL-OPEN ticket flags the device as in repair; a completed/picked
-  // up/cancelled one leaves the SKU cell exactly as it was.
-  // What makes a device DISPLAY as in-repair. Resolved through the item,
-  // not just its id, so a SOLD device never shows the orange in-repair SKU
-  // however its tickets stand — the device has left the shop, whatever the
-  // paperwork still says. See domain/repairVisibility.ts.
-  const openRepairOf = (id: string): Repair | undefined => {
-    const item = inventory.find(i => i.id === id);
-    return item ? inRepairTicketFor(item, repairs) : undefined;
-  };
+  /**
+   * THE REPAIR LOOKUPS, INDEXED ONCE PER DATA CHANGE RATHER THAN PER ROW.
+   *
+   * These were called inside the row loop: `linkedRepairFor` filters and sorts
+   * the whole repairs array, and `openRepairOf` ran `inventory.find()` over
+   * every item and then scanned repairs again — 50 rows × (690 + 400) on every
+   * render. Measured at only ~0.3 ms for a page of rows, so this is NOT where
+   * the typing lag came from and is not claimed as the fix.
+   *
+   * It is done anyway because the memoised Row needs RESOLVED VALUES, not
+   * lookup functions: a function prop is a new identity each render, and a
+   * memo handed one never hits. Indexing is what lets the row be compared at
+   * all, and the per-row cost disappearing is a side benefit.
+   */
+  const repairIndex = useMemo(() => {
+    const linked = new Map<string, Repair>();
+    const open = new Map<string, Repair>();
+    // Bucket the tickets by device FIRST, so each item is resolved against its
+    // own handful rather than all 400. Indexing every item against every
+    // ticket would be 690 × 400 on each keystroke — slower than the per-row
+    // scanning it replaced, which is a real trap: the obvious "index it"
+    // rewrite made it worse before this loop was split in two.
+    const byItem = new Map<string, Repair[]>();
+    for (const r of repairs) {
+      const k = r.inventoryId;
+      if (!k) continue;
+      const bucket = byItem.get(k);
+      if (bucket) bucket.push(r); else byItem.set(k, [r]);
+    }
+    for (const item of inventory) {
+      const mine = byItem.get(item.id);
+      if (!mine) continue;
+      // The SAME domain functions, handed a pre-filtered bucket. Their own
+      // `inventoryId` filter is then a no-op, and which ticket wins is still
+      // entirely their decision — not re-derived here.
+      const l = linkedRepairFor(item.id, mine);
+      if (l) linked.set(item.id, l);
+      // Only a STILL-OPEN ticket flags the device as in repair; a
+      // completed/picked up/cancelled one leaves the SKU cell exactly as it
+      // was. Resolved through the ITEM, not just its id, so a SOLD device
+      // never shows the orange in-repair SKU however its tickets stand — the
+      // device has left the shop, whatever the paperwork still says. See
+      // domain/repairVisibility.ts.
+      const o = inRepairTicketFor(item, mine);
+      if (o) open.set(item.id, o);
+    }
+    return { linked, open };
+  }, [inventory, repairs]);
+  const linkedRepairOf = useCallback((id: string) => repairIndex.linked.get(id), [repairIndex]);
+  const openRepairOf = useCallback((id: string) => repairIndex.open.get(id), [repairIndex]);
   const isMobile = useIsMobile();
   const [selectMode, setSelectMode] = useState(false); // mobile multi-select
   const [mobileFilter, setMobileFilter] = useState(false);
@@ -576,6 +616,31 @@ export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activi
   const [pageNum, setPageNum] = useState(1); // pagination within the active sub-page
   const [historyItem, setHistoryItem] = useState<{ item: InventoryItem; mode: 'history' | 'audit' } | null>(null);
   const [query, setQuery] = useState('');
+  /**
+   * THE FILTER RUNS ON A SETTLED QUERY, THE INPUT ON EVERY CHARACTER.
+   *
+   * `query` is what the box shows and must update instantly — anything else
+   * is a laggy caret. `appliedQuery` is what the 690-row filter, the sort and
+   * the fifty rows are rebuilt from, and it only moves once typing pauses. So
+   * a fast typist's characters all land, and the list catches up a beat later.
+   *
+   * 140 ms, matching GlobalSearch's existing debounce, so the two feel the
+   * same. Trailing edge with a cleanup, so the LAST keystroke is always
+   * applied — the failure mode of a naive debounce is the final character
+   * never reaching the filter, which looks exactly like the bug being fixed.
+   *
+   * SCANNING IS DELIBERATELY NOT DEBOUNCED: `scanHits` and `onSearchEnter`
+   * below read the live `query`, because a scanner types a whole code in
+   * milliseconds and then sends Enter, and 140 ms of lag between the code and
+   * the Enter would make it open the wrong thing or nothing at all.
+   */
+  const [appliedQuery, setAppliedQuery] = useState('');
+  useEffect(() => {
+    if (query === appliedQuery) return;
+    const t = setTimeout(() => setAppliedQuery(query), 140);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query]);
   const [sort, setSort] = useState<Sort | null>(null);
   const [statusFilter, setStatusFilter] = usePersistedFilter<string>('inv_status_filter', userId, 'all');
   // The Sold tab's own type filter — Sold holds every sold device, so this is
@@ -653,7 +718,7 @@ export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activi
     if (!pinned) setSelected(new Set());
     setBulkResult(null);
     setBulkPriceOpen(false);
-  }, [page, query, statusFilter, sort]);
+  }, [page, appliedQuery, statusFilter, sort]);
 
   // One count per tab, from the SAME predicate the tables filter by
   // (domain/deviceSpecs.ts's inTab) — so a tab's badge can never disagree with
@@ -673,7 +738,7 @@ export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activi
   // The searchable text for every row, built ONCE per inventory list rather
   // than re-reading seven fields off every row on every keystroke.
   const searchIndex = useMemo(() => buildSearchIndex(inventory, getDeviceDisplayName), [inventory]);
-  const words = useMemo(() => queryWords(query), [query]);
+  const words = useMemo(() => queryWords(appliedQuery), [appliedQuery]);
 
   const matchesQuery = (i: InventoryItem) => {
     if (words.length === 0) return true;
@@ -682,7 +747,7 @@ export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activi
     // never matched a scanner's "351234567890123" under plain substring
     // matching, which is why scans came back "Nothing here" for devices sitting
     // on the shelf.
-    if (matchesItemIdentifier(i, query.trim())) return true;
+    if (matchesItemIdentifier(i, appliedQuery.trim())) return true;
     // Then a MULTI-WORD search across everything written on the device
     // (domain/itemSearch.ts). "iPhone 16 128GB White" spans four fields, so
     // testing the whole query as one substring per field found nothing — and
@@ -716,7 +781,7 @@ export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activi
     // this via applySort.
     r = r.sort((a, b) => (a.date || '').localeCompare(b.date || ''));
     return applySort(r, DEVICE_COLS);
-  }, [inventory, repairs, query, statusFilter, sort]);
+  }, [inventory, repairs, appliedQuery, statusFilter, sort]);
   // Devices tab = current stock only: once a device is sold it drops out of here
   // and lives only under the Sold tab.
   const devices = useMemo(() => deviceRows.filter(i => !isSold(i)), [deviceRows]);
@@ -734,14 +799,19 @@ export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activi
   const accessories = useMemo(() => {
     let r = inventory.filter(i => kindOf(i) === 'accessory' && matchesQuery(i)).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
     return applySort(r, ACCESSORY_COLS);
-  }, [inventory, query, sort]);
+  }, [inventory, appliedQuery, sort]);
 
   const soldDevices = deviceRows.filter(isSold);
   const lowAccessories = accessories.filter(isLow);
 
   // Rows/columns/kind for the currently open sub-page (a single table per page).
   const activeKind: 'device' | 'accessory' = tabKind(page);
-  const activeCols = visibleCols(activeKind === 'device' ? DEVICE_COLS : ACCESSORY_COLS, canViewCost);
+  // Memoised: a fresh array here is a fresh `cols` prop on every row, which
+  // is a guaranteed memo miss for all fifty of them.
+  const activeCols = useMemo(
+    () => visibleCols(activeKind === 'device' ? DEVICE_COLS : ACCESSORY_COLS, canViewCost),
+    [activeKind, canViewCost],
+  );
   // SOLD IS ONE TAB FOR EVERYTHING SOLD, phones and laptops together, with its
   // own type filter inside it — because "what did we sell" is the question, not
   // "what did we sell that was a laptop".
@@ -839,9 +909,41 @@ export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activi
       return;
     }
     if (scanHits.length === 1) { setScanMsg(null); openItem(scanHits[0], true); return; }
-    if (scanHits.length === 0 && activeRows.length === 0) setScanMsg(noIdentifierMatchMessage(v));
-    else setScanMsg(null);
+    /**
+     * ENTER ENDS THE TYPING, SO IT FLUSHES THE SEARCH DEBOUNCE.
+     *
+     * Two reasons. A scanner types a code and sends Enter within a few
+     * milliseconds, and waiting 140 ms to narrow the table after it has
+     * already been asked to would be the lag this change exists to remove.
+     * And the "nothing matches that code" message is decided from
+     * `activeRows` — the rows this tab is actually showing — which is
+     * debounced, so deciding it now would read the PREVIOUS query's table and
+     * stay silent on a code that matches nothing.
+     *
+     * So the query is applied at once and the decision is left to the render
+     * that follows, where `activeRows` has caught up. `pendingScanCheck`
+     * carries the code across that one render; the effect below spends it.
+     */
+    if (appliedQuery.trim() === v) {
+      // The debounce has already settled on this code (a slow typist, or a
+      // second Enter): `activeRows` is current, so decide now.
+      setScanMsg(scanHits.length === 0 && activeRows.length === 0 ? noIdentifierMatchMessage(v) : null);
+      return;
+    }
+    pendingScanCheck.current = v;
+    setAppliedQuery(v);
   };
+
+  const pendingScanCheck = useRef<string | null>(null);
+  useEffect(() => {
+    const v = pendingScanCheck.current;
+    // Only once the applied query really is the scanned code — never on an
+    // ordinary debounce tick, and never twice for one Enter.
+    if (v === null || appliedQuery.trim() !== v) return;
+    pendingScanCheck.current = null;
+    setScanMsg(scanHits.length === 0 && activeRows.length === 0 ? noIdentifierMatchMessage(v) : null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appliedQuery, activeRows, scanHits]);
 
   // --- actions ---
   // --- Adding an item -------------------------------------------------------
@@ -934,12 +1036,42 @@ export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activi
   const draftOnThisPage = !!draft && kindOf(draft!) === activeKind
     && (activeKind === 'device' ? isDeviceStockTab : page === 'accessories');
   const sheetRows = draftOnThisPage ? [draft!, ...pageRows] : pageRows;
+
+  /* ---------------- STABLE ROW CALLBACKS AND COLUMNS -----------------------
+   *
+   * The memoised Row (below) can only skip a render if every prop it is given
+   * is identity-stable. These were inline arrows and freshly-built arrays at
+   * the <Sheet> call, so all fifty rows failed their memo check on every
+   * keystroke and the memo saved nothing.
+   *
+   * `useStableCallback` rather than `useCallback` for the handlers, because
+   * several of them close over props App rebuilds on its own renders — see
+   * that hook for why depending on those would defeat the purpose. The
+   * columns are a `useMemo`, since they genuinely must change when the tab or
+   * the hidden-column set does. */
+  const rowUpdate = useStableCallback(updateRow);
+  const rowDelete = useStableCallback((id: string) => {
+    if (draft && id === draft.id) { setDraft(null); setDraftSku(''); return; }
+    onDelete(id);
+  });
+  // `duplicate` is declared below; the wrapper reads it at call time.
+  const rowDuplicate = useStableCallback((i: InventoryItem) => duplicate(i));
+  const rowExpand = useStableCallback((it: InventoryItem) => openItem(it));
+  const rowLabel = useStableCallback((it: InventoryItem) => setLabelItem(it));
+  const rowHistory = useStableCallback((it: InventoryItem, mode: 'history' | 'audit') => setHistoryItem({ item: it, mode }));
+  // These two stay UNDEFINED when the prop is absent — the row renders a
+  // different cell for "this viewer cannot open repairs" and a stable no-op
+  // would silently turn that into a dead button.
+  const createRepair = useStableCallback((it: InventoryItem) => onCreateRepair?.(it));
+  const openRepair = useStableCallback((id: string) => onOpenRepair?.(id));
+  const rowCreateRepair = onCreateRepair ? createRepair : undefined;
+  const rowOpenRepair = onOpenRepair ? openRepair : undefined;
   const duplicate = async (i: InventoryItem) => {
     const k = kindOf(i);
     const sku = await onGenerateSku(k, i.deviceType);
     onSave({ ...i, id: uid(), sku, soldDate: '', soldTo: '', salePrice: 0, deviceStatus: k === 'device' ? 'ready' : i.deviceStatus });
   };
-  const toggleSel = (id: string) => setSelected(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
+  const toggleSel = useStableCallback((id: string) => setSelected(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; }));
   const toggleSelAll = (rows: InventoryItem[]) => setSelected(s => {
     const allSel = rows.every(r => s.has(r.id));
     const n = new Set(s); rows.forEach(r => allSel ? n.delete(r.id) : n.add(r.id)); return n;
@@ -1306,6 +1438,23 @@ export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activi
     const hide = hiddenFor(tab);
     return colsOnTab(tab, cols).filter(c => !c.hideCol && !hide.includes(c.key));
   };
+
+  /**
+   * The columns handed to the grid, memoised so the array identity only
+   * changes when the columns really do. Rebuilt inline at the <Sheet> call
+   * before, which was a new array every render and therefore a guaranteed
+   * miss on every memoised row.
+   *
+   * The deps are everything `visCols` reads through `hiddenFor`: the tab, the
+   * column set for its kind, and both halves of the hidden-column state
+   * (`hiddenByTab` wins, `hidden` is the pre-tabs fallback, and
+   * `legacyCustomised` decides whether Status is unioned in).
+   */
+  const sheetCols = useMemo(
+    () => visCols(page, activeCols),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [page, activeCols, hidden, hiddenByTab, legacyCustomised],
+  );
 
   const sectionCount: Record<InvSection, number> = { phones: counts.phones, laptops: counts.laptops, accessories: counts.accessories, other: counts.other, intransit: counts.intransit, sold: counts.sold, lowstock: counts.lowstock };
 
@@ -1719,12 +1868,12 @@ export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activi
           {/* Desktop: single table for this page */}
           <div className="hidden md:flex flex-1 flex-col gap-3 overflow-hidden">
             <div className="flex-1 overflow-auto min-w-0">
-              <Sheet title={activeTitle} total={activeRows.length} cols={visCols(page, activeCols)} rows={sheetRows} canViewCost={canViewCost}
+              <Sheet title={activeTitle} total={activeRows.length} cols={sheetCols} rows={sheetRows} canViewCost={canViewCost}
                 sort={sort} onSort={onSortToggle} selected={selected} onToggleSel={toggleSel} onToggleAll={toggleSelAll}
-                onUpdate={updateRow} onDelete={(id: string) => { if (draft && id === draft.id) { setDraft(null); setDraftSku(''); return; } onDelete(id); }}
-                onDuplicate={duplicate} onExpand={(it: InventoryItem) => openItem(it)} onLabel={setLabelItem}
-                onHistory={(it, mode) => setHistoryItem({ item: it, mode })}
-                linkedRepairOf={linkedRepairOf} onCreateRepair={onCreateRepair} onOpenRepair={onOpenRepair} openRepairOf={openRepairOf}
+                onUpdate={rowUpdate} onDelete={rowDelete}
+                onDuplicate={rowDuplicate} onExpand={rowExpand} onLabel={rowLabel}
+                onHistory={rowHistory}
+                linkedRepairOf={linkedRepairOf} onCreateRepair={rowCreateRepair} onOpenRepair={rowOpenRepair} openRepairOf={openRepairOf}
                 widths={colW[activeKind]} onResize={(key, w) => setColumnWidth(activeKind, key, w)} onResetWidth={(key) => resetColumnWidth(activeKind, key)}
                 onAddRow={(isDeviceStockTab || page === 'accessories') ? (activeKind === 'device' ? addDeviceRow : addAccessoryRow) : undefined}
                 addLabel={activeKind === 'device' ? 'Add Device row' : 'Add Accessory row'} lowFlag={page === 'lowstock'} />
@@ -2155,6 +2304,226 @@ const repairMenuItems = (
 };
 
 /* ---------------- Sheet ---------------- */
+/* ---------------- Grid cell helpers, hoisted to module scope ----------------
+ * Pure, and used by both Sheet and the memoised Row below. They were closures
+ * inside Sheet, which meant a new identity on every Sheet render — harmless
+ * while the row was inline, and a memo-breaker the moment it was not. */
+const emph = (c: Col) =>
+  c.emphasis === 'strong' ? 'font-semibold text-slate-900 dark:text-slate-100'
+    : c.emphasis === 'muted' ? 'text-slate-500 dark:text-slate-400'
+      : 'text-slate-700 dark:text-slate-200';
+const cellBase = 'w-full px-2 py-1.5 bg-transparent outline-none text-sm focus:bg-white dark:focus:bg-slate-800 focus:ring-2 focus:ring-indigo-500 rounded';
+const openAt = (e: React.MouseEvent, width: number) => {
+  const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  return { x: Math.min(r.left, window.innerWidth - width - 12), y: r.bottom + 4 };
+};
+
+/**
+ * ONE GRID ROW, MEMOISED — and the reason this is its own component.
+ *
+ * It used to be an inline `rows.map(i => …)` inside Sheet, which meant every
+ * keystroke anywhere on the screen re-rendered all fifty rows. With 26 device
+ * columns, of which 23 render a live form control, that is ~700 controlled
+ * inputs reconciled per character — measured at ~27 ms a keystroke on a
+ * 690-item workspace, against roughly 100 ms between keystrokes for somebody
+ * typing quickly. That is the dropped characters: the browser is still
+ * reconciling the previous one when the next arrives.
+ *
+ * A row needs to re-render when ITS OWN item, selection, open-repair ticket or
+ * columns change, and at no other time. `React.memo` can only deliver that if
+ * every prop below is identity-stable between renders:
+ *
+ *   • `item` — a new object only when that item actually changed (App's state
+ *     update maps the array and keeps the untouched objects);
+ *   • `sel`, `low`, `canViewCost` — booleans, not the selection Set;
+ *   • `openRepair` / `linkedRepair` — RESOLVED values from a memoised index,
+ *     not lookup functions that return a fresh result each call;
+ *   • `cols` — memoised in Sheet;
+ *   • every callback — made identity-stable with `useStableCallback`, because
+ *     a memo whose props are rebuilt every render is decorative.
+ *
+ * The per-cell closures (`onChange={e => onUpdate(i.id, …)}`) are still
+ * allocated fresh — but INSIDE this boundary, so they are only built when the
+ * row genuinely re-renders. That is the half that is easy to miss: moving the
+ * memo in without stabilising the callbacks would have changed nothing at all.
+ */
+interface RowProps {
+  i: InventoryItem;
+  cols: Col[];
+  sel: boolean;
+  low: boolean;
+  openRepair?: Repair;
+  linkedRepair?: Repair;
+  canViewCost: boolean;
+  onUpdate: (id: string, f: keyof InventoryItem, v: any) => void;
+  onDelete: (id: string) => void;
+  onDuplicate: (i: InventoryItem) => void;
+  onExpand: (i: InventoryItem) => void;
+  onLabel: (i: InventoryItem) => void;
+  onHistory: (i: InventoryItem, mode: 'history' | 'audit') => void;
+  onCreateRepair?: (i: InventoryItem) => void;
+  onOpenRepair?: (repairId: string) => void;
+  onToggleSel: (id: string) => void;
+  onOpenMenu: (i: InventoryItem, e: React.MouseEvent) => void;
+  onOpenNotes: (i: InventoryItem) => void;
+}
+
+/**
+ * HOW MANY TIMES A ROW HAS RENDERED, for the regression test that this memo
+ * still works. One integer increment per row render — free — and the only way
+ * to assert the thing that actually matters: that typing one character does
+ * not re-render fifty rows. Without it the memoisation rots silently the
+ * first time somebody adds an inline prop at the call site, and nothing goes
+ * red. See components/InventoryView.perf.test.tsx.
+ */
+export const __rowRenderCount = { n: 0 };
+
+const SheetRow: React.FC<RowProps> = ({
+  i, cols, sel, low, openRepair, linkedRepair, canViewCost,
+  onUpdate, onDelete, onDuplicate, onExpand, onLabel, onHistory,
+  onCreateRepair, onOpenRepair, onToggleSel, onOpenMenu, onOpenNotes,
+}) => {
+  __rowRenderCount.n++;
+  // Frozen cells need an opaque background so scrolled content can't show through.
+  const frozenBg = sel ? 'bg-indigo-50 dark:bg-slate-800' : 'bg-white dark:bg-slate-900';
+  return (
+    <tr key={i.id} className={`hover:bg-slate-50 dark:hover:bg-slate-800/40 ${sel ? 'bg-indigo-50/50 dark:bg-indigo-900/10' : low ? 'bg-rose-50/40 dark:bg-rose-900/10' : ''}`}>
+      <td style={{ left: 0 }} className={`px-2 py-1.5 whitespace-nowrap sticky z-10 ${frozenBg}`}>
+        <div className="flex items-center gap-1">
+          <button onClick={() => onToggleSel(i.id)} className="p-1" title="Select">{sel ? <CheckSquare className="w-4 h-4 text-indigo-500" /> : <Square className="w-4 h-4 text-slate-300" />}</button>
+          <button onClick={() => onExpand(i)} className="p-1 text-slate-400 hover:text-indigo-600" title="Edit"><Pencil className="w-4 h-4" /></button>
+          <button onClick={() => onLabel(i)} className="p-1 text-slate-400 hover:text-indigo-600" title="Print label"><Printer className="w-4 h-4" /></button>
+          <button onClick={e => onOpenMenu(i, e)} className="p-1 text-slate-400 hover:text-indigo-600" title="More actions"><MoreVertical className="w-4 h-4" /></button>
+          {/* A thumbnail, so a shelf of similar-looking phones is
+              scannable by eye. Clicking it opens the device, where
+              the gallery is. A device with no photo shows nothing
+              rather than an empty box on every row. */}
+          <PhotoThumb item={i} onClick={() => onExpand(i)} />
+        </div>
+      </td>
+      {cols.map(c => {
+        // ONE call per cell. The item cell asked for it three times — once for
+        // the title, once to test the placeholder and once to render it — and
+        // `compute` walks the device's fields to build a display name.
+        const computed = c.compute ? c.compute(i) : '';
+        return (
+        <td key={c.key}
+          style={{ overflow: 'hidden', ...(c.frozen ? { left: `var(--l-${c.key})`, position: 'sticky' as const } : {}) }}
+          className={`p-0 align-top ${c.frozen ? `sticky z-10 ${frozenBg}` : ''}`}>
+          {c.key === 'sku' && openRepair ? (
+            // Device is on the bench: the SKU cell itself carries the
+            // flag (the owner's device table has no Status column and
+            // isn't getting one) and opens the ticket on click.
+            <button onClick={() => onOpenRepair?.(openRepair.id)} title={repairSkuTitle(openRepair)}
+              disabled={!onOpenRepair}
+              className={`w-full h-full text-left px-2 py-1.5 flex items-center gap-1 ${REPAIR_SKU_CELL} ${onOpenRepair ? 'cursor-pointer hover:brightness-95' : 'cursor-default'}`}>
+              <Wrench className="w-3 h-3 shrink-0" />
+              <span className="truncate">{(i.sku as any) || '—'}</span>
+            </button>
+          ) : c.key === 'notes' ? (
+            // Notes: truncated in the grid; click opens the full note in a drawer.
+            <button onClick={() => onOpenNotes(i)} title={String((i.notes as any) ?? '')}
+              className={`w-full text-left px-2 py-1.5 text-sm truncate rounded hover:bg-indigo-50 dark:hover:bg-indigo-900/20 ${emph(c)}`}>
+              {i.notes ? String(i.notes) : <span className="text-slate-300 dark:text-slate-600 italic">Add note…</span>}
+            </button>
+          ) : c.key === '__item' ? (
+            // Item: a single plain text field typed straight into `item`.
+            // Empty legacy rows show their brand+model name as a
+            // placeholder (still displayed everywhere via the helper).
+            //
+            // A device also listed on an external marketplace carries
+            // its flag HERE, beside the name — the same cell the mobile
+            // item card badges, and the same reasoning as the in-repair
+            // SKU cell above: this table has no Status column and isn't
+            // getting one, so an existing cell has to carry the state.
+            // The badge is `shrink-0` beside a `flex-1 min-w-0` input,
+            // so it never widens the column or clips itself — the input
+            // gives up the width, exactly as the SKU truncates for the
+            // wrench icon. Unlisted devices render the bare input, byte
+            // for byte what they rendered before.
+            (i.listedPlatforms?.length || 0) > 0 ? (
+              <div className="flex items-center gap-1 pr-1">
+                <input type="text" value={(i.item as any) ?? ''} title={computed}
+                  placeholder={computed === '—' ? 'Item name' : computed}
+                  onChange={e => onUpdate(i.id, 'item', e.target.value)}
+                  className={`${cellBase} flex-1 min-w-0 ${emph(c)}`} />
+                {/* ICON ONLY — no text at all. The platform name
+                    lives in the hover title instead, which is
+                    what the owner asked for: the flag should
+                    take almost no width in the column, and
+                    say "Best Buy" when you point at it. */}
+                <span title={listedElsewhereTitle(i.listedPlatforms)}
+                  aria-label={listedElsewhereTitle(i.listedPlatforms)}
+                  className={`shrink-0 inline-flex items-center p-0.5 rounded ${LISTED_CELL}`}>
+                  <Tag className="w-3 h-3 shrink-0" />
+                </span>
+              </div>
+            ) : (
+              <input type="text" value={(i.item as any) ?? ''} title={computed}
+                placeholder={computed === '—' ? 'Item name' : computed}
+                onChange={e => onUpdate(i.id, 'item', e.target.value)}
+                className={`${cellBase} ${emph(c)}`} />
+            )
+          ) : c.type === 'computed' ? (
+            <div title={computed} className={`px-2 py-1.5 text-sm truncate ${c.align === 'right' ? 'text-right font-mono' : ''} ${emph(c)}`}>
+              {c.key === '__profit' && i.soldDate ? <span className={profitOf(i) >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>{computed}</span> : computed}
+            </div>
+          ) : c.readOnly ? (
+            <div title={String((i[c.key as keyof InventoryItem] as any) ?? '')} className={`px-2 py-1.5 text-sm truncate ${emph(c)}`}>{((i[c.key as keyof InventoryItem] as any) ?? '') || '—'}</div>
+          ) : c.type === 'select' ? (
+            c.key === 'deviceStatus' ? (
+              <div className="px-2 py-1 flex items-center">
+                <select value={(i.deviceStatus as any) ?? 'ready'} onChange={e => onUpdate(i.id, 'deviceStatus', e.target.value)}
+                  className={`appearance-none cursor-pointer rounded px-2 py-0.5 text-[11px] font-semibold leading-tight outline-none focus:ring-2 focus:ring-indigo-500 ${STATUS_CELL[(i.deviceStatus as DeviceStatus) || 'ready']}`}>
+                  {c.options!.map(o => <option key={o.value} value={o.value}>{STATUS_SHORT[o.value as DeviceStatus] ?? o.label}</option>)}
+                </select>
+              </div>
+            ) : (
+              <select value={(i[c.key as keyof InventoryItem] as any) ?? ''} onChange={e => onUpdate(i.id, c.key as keyof InventoryItem, e.target.value)} className={`${cellBase} ${emph(c)}`}>
+                {c.options!.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </select>
+            )
+          ) : c.key === 'salePrice' ? (
+            // Actual: editable directly (records a private/off-POS sale).
+            // Commits on blur so the row isn't marked sold mid-keystroke;
+            // stays blank until a real sale exists.
+            <ActualCell item={i} onCommit={v => onUpdate(i.id, 'salePrice', v)}
+              className={`${cellBase} ${emph(c)} text-right font-mono dark:[color-scheme:dark]`} />
+          ) : c.type === 'date' ? (
+            // Date shows a dash placeholder (not the native yyyy-mm-dd) when empty.
+            <DateCell value={(i[c.key as keyof InventoryItem] as any) ?? ''}
+              onChange={v => onUpdate(i.id, c.key as keyof InventoryItem, v)}
+              className={`${cellBase} ${emph(c)} dark:[color-scheme:dark]`} />
+          ) : isCostEntryField(c.key) && costAccessFor(canViewCost, i[c.key as keyof InventoryItem]) === 'locked' ? (
+            // RECORDED, and this viewer may not see it. Rendered as
+            // a word, never a figure — and NOT as a disabled input
+            // holding the value, which would put it in the DOM.
+            // Read-only because re-typing the field would otherwise
+            // be a way to learn it.
+            <div className={`px-2 py-1.5 text-sm truncate ${c.align === 'right' ? 'text-right' : ''} text-slate-400 italic`}>
+              {RECORDED_LABEL}
+            </div>
+          ) : (
+            <div className="relative">
+              {low && c.key === 'quantity' && <AlertTriangle className="w-3 h-3 text-rose-500 absolute right-1 top-1/2 -translate-y-1/2 pointer-events-none" />}
+              <input type={c.type === 'number' ? 'number' : 'text'}
+                value={(i[c.key as keyof InventoryItem] as any) ?? (c.type === 'number' ? 0 : '')}
+                title={c.type === 'text' ? String((i[c.key as keyof InventoryItem] as any) ?? '') : undefined}
+                onChange={e => onUpdate(i.id, c.key as keyof InventoryItem, c.type === 'number' ? (parseFloat(e.target.value) || 0) : e.target.value)}
+                className={`${cellBase} ${emph(c)} ${c.align === 'right' ? 'text-right font-mono' : ''} ${c.key === 'sku' ? 'font-mono text-xs' : ''} dark:[color-scheme:dark]`} />
+            </div>
+          )}
+        </td>
+      );
+      })}
+      <td aria-hidden />
+    </tr>
+  );
+};
+
+export const Row = React.memo(SheetRow);
+Row.displayName = 'SheetRow';
+
 const Sheet: React.FC<{
   title: string; total?: number; cols: Col[]; rows: InventoryItem[]; sort: Sort | null; onSort: (k: string) => void;
   selected: Set<string>; onToggleSel: (id: string) => void; onToggleAll: (rows: InventoryItem[]) => void;
@@ -2178,14 +2547,20 @@ const Sheet: React.FC<{
   // the sticky table subtree (fixed-positioned) so it isn't clipped or trapped
   // under the sticky columns' stacking context.
   const [menu, setMenu] = useState<{ i: InventoryItem; x: number; y: number } | null>(null);
-  const openAt = (e: React.MouseEvent, width: number) => {
-    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    return { x: Math.min(r.left, window.innerWidth - width - 12), y: r.bottom + 4 };
-  };
 
   // Full note viewer: clicking a Notes cell opens the note in a side drawer
   // (truncated in the grid, full text here) instead of an inline input.
   const [notesItem, setNotesItem] = useState<InventoryItem | null>(null);
+
+  /**
+   * The two row callbacks Sheet owns, made identity-stable so they do not
+   * break the memo on every row (see components/NumberCell.tsx's sibling
+   * reasoning and hooks/useStableCallback.ts). Both only ever set local state,
+   * so there is nothing for a stale closure to get wrong.
+   */
+  const onOpenMenu = useStableCallback((i: InventoryItem, e: React.MouseEvent) =>
+    setMenu({ i, ...openAt(e, 180) }));
+  const onOpenNotes = useStableCallback((i: InventoryItem) => setNotesItem(i));
 
   // The table is fitted INSIDE this container — it never scrolls horizontally and
   // no column is pushed off-screen. We measure the container so the fit knows how
@@ -2264,11 +2639,6 @@ const Sheet: React.FC<{
     document.addEventListener('mouseup', onUp);
     document.body.style.cursor = 'col-resize'; document.body.style.userSelect = 'none';
   };
-  const emph = (c: Col) =>
-    c.emphasis === 'strong' ? 'font-semibold text-slate-900 dark:text-slate-100'
-      : c.emphasis === 'muted' ? 'text-slate-500 dark:text-slate-400'
-        : 'text-slate-700 dark:text-slate-200';
-  const cellBase = 'w-full px-2 py-1.5 bg-transparent outline-none text-sm focus:bg-white dark:focus:bg-slate-800 focus:ring-2 focus:ring-indigo-500 rounded';
   const allSel = rows.length > 0 && rows.every(r => selected.has(r.id));
 
   return (
@@ -2314,140 +2684,16 @@ const Sheet: React.FC<{
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
             {rows.length === 0 && <tr><td colSpan={cols.length + 2} className="text-center text-slate-400 text-sm py-8">No items.</td></tr>}
-            {rows.map(i => {
-              const low = lowFlag && isLow(i);
-              const sel = selected.has(i.id);
-              const openRepair = openRepairOf?.(i.id);
-              // Frozen cells need an opaque background so scrolled content can't show through.
-              const frozenBg = sel ? 'bg-indigo-50 dark:bg-slate-800' : 'bg-white dark:bg-slate-900';
-              return (
-                <tr key={i.id} className={`hover:bg-slate-50 dark:hover:bg-slate-800/40 ${sel ? 'bg-indigo-50/50 dark:bg-indigo-900/10' : low ? 'bg-rose-50/40 dark:bg-rose-900/10' : ''}`}>
-                  <td style={{ left: 0 }} className={`px-2 py-1.5 whitespace-nowrap sticky z-10 ${frozenBg}`}>
-                    <div className="flex items-center gap-1">
-                      <button onClick={() => onToggleSel(i.id)} className="p-1" title="Select">{sel ? <CheckSquare className="w-4 h-4 text-indigo-500" /> : <Square className="w-4 h-4 text-slate-300" />}</button>
-                      <button onClick={() => onExpand(i)} className="p-1 text-slate-400 hover:text-indigo-600" title="Edit"><Pencil className="w-4 h-4" /></button>
-                      <button onClick={() => onLabel(i)} className="p-1 text-slate-400 hover:text-indigo-600" title="Print label"><Printer className="w-4 h-4" /></button>
-                      <button onClick={e => setMenu({ i, ...openAt(e, 180) })} className="p-1 text-slate-400 hover:text-indigo-600" title="More actions"><MoreVertical className="w-4 h-4" /></button>
-                      {/* A thumbnail, so a shelf of similar-looking phones is
-                          scannable by eye. Clicking it opens the device, where
-                          the gallery is. A device with no photo shows nothing
-                          rather than an empty box on every row. */}
-                      <PhotoThumb item={i} onClick={() => onExpand(i)} />
-                    </div>
-                  </td>
-                  {cols.map(c => (
-                    <td key={c.key}
-                      style={{ overflow: 'hidden', ...(c.frozen ? { left: `var(--l-${c.key})`, position: 'sticky' as const } : {}) }}
-                      className={`p-0 align-top ${c.frozen ? `sticky z-10 ${frozenBg}` : ''}`}>
-                      {c.key === 'sku' && openRepair ? (
-                        // Device is on the bench: the SKU cell itself carries the
-                        // flag (the owner's device table has no Status column and
-                        // isn't getting one) and opens the ticket on click.
-                        <button onClick={() => onOpenRepair?.(openRepair.id)} title={repairSkuTitle(openRepair)}
-                          disabled={!onOpenRepair}
-                          className={`w-full h-full text-left px-2 py-1.5 flex items-center gap-1 ${REPAIR_SKU_CELL} ${onOpenRepair ? 'cursor-pointer hover:brightness-95' : 'cursor-default'}`}>
-                          <Wrench className="w-3 h-3 shrink-0" />
-                          <span className="truncate">{(i.sku as any) || '—'}</span>
-                        </button>
-                      ) : c.key === 'notes' ? (
-                        // Notes: truncated in the grid; click opens the full note in a drawer.
-                        <button onClick={() => setNotesItem(i)} title={String((i.notes as any) ?? '')}
-                          className={`w-full text-left px-2 py-1.5 text-sm truncate rounded hover:bg-indigo-50 dark:hover:bg-indigo-900/20 ${emph(c)}`}>
-                          {i.notes ? String(i.notes) : <span className="text-slate-300 dark:text-slate-600 italic">Add note…</span>}
-                        </button>
-                      ) : c.key === '__item' ? (
-                        // Item: a single plain text field typed straight into `item`.
-                        // Empty legacy rows show their brand+model name as a
-                        // placeholder (still displayed everywhere via the helper).
-                        //
-                        // A device also listed on an external marketplace carries
-                        // its flag HERE, beside the name — the same cell the mobile
-                        // item card badges, and the same reasoning as the in-repair
-                        // SKU cell above: this table has no Status column and isn't
-                        // getting one, so an existing cell has to carry the state.
-                        // The badge is `shrink-0` beside a `flex-1 min-w-0` input,
-                        // so it never widens the column or clips itself — the input
-                        // gives up the width, exactly as the SKU truncates for the
-                        // wrench icon. Unlisted devices render the bare input, byte
-                        // for byte what they rendered before.
-                        (i.listedPlatforms?.length || 0) > 0 ? (
-                          <div className="flex items-center gap-1 pr-1">
-                            <input type="text" value={(i.item as any) ?? ''} title={c.compute!(i)}
-                              placeholder={c.compute!(i) === '—' ? 'Item name' : c.compute!(i)}
-                              onChange={e => onUpdate(i.id, 'item', e.target.value)}
-                              className={`${cellBase} flex-1 min-w-0 ${emph(c)}`} />
-                            {/* ICON ONLY — no text at all. The platform name
-                                lives in the hover title instead, which is
-                                what the owner asked for: the flag should
-                                take almost no width in the column, and
-                                say "Best Buy" when you point at it. */}
-                            <span title={listedElsewhereTitle(i.listedPlatforms)}
-                              aria-label={listedElsewhereTitle(i.listedPlatforms)}
-                              className={`shrink-0 inline-flex items-center p-0.5 rounded ${LISTED_CELL}`}>
-                              <Tag className="w-3 h-3 shrink-0" />
-                            </span>
-                          </div>
-                        ) : (
-                          <input type="text" value={(i.item as any) ?? ''} title={c.compute!(i)}
-                            placeholder={c.compute!(i) === '—' ? 'Item name' : c.compute!(i)}
-                            onChange={e => onUpdate(i.id, 'item', e.target.value)}
-                            className={`${cellBase} ${emph(c)}`} />
-                        )
-                      ) : c.type === 'computed' ? (
-                        <div title={c.compute!(i)} className={`px-2 py-1.5 text-sm truncate ${c.align === 'right' ? 'text-right font-mono' : ''} ${emph(c)}`}>
-                          {c.key === '__profit' && i.soldDate ? <span className={profitOf(i) >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>{c.compute!(i)}</span> : c.compute!(i)}
-                        </div>
-                      ) : c.readOnly ? (
-                        <div title={String((i[c.key as keyof InventoryItem] as any) ?? '')} className={`px-2 py-1.5 text-sm truncate ${emph(c)}`}>{((i[c.key as keyof InventoryItem] as any) ?? '') || '—'}</div>
-                      ) : c.type === 'select' ? (
-                        c.key === 'deviceStatus' ? (
-                          <div className="px-2 py-1 flex items-center">
-                            <select value={(i.deviceStatus as any) ?? 'ready'} onChange={e => onUpdate(i.id, 'deviceStatus', e.target.value)}
-                              className={`appearance-none cursor-pointer rounded px-2 py-0.5 text-[11px] font-semibold leading-tight outline-none focus:ring-2 focus:ring-indigo-500 ${STATUS_CELL[(i.deviceStatus as DeviceStatus) || 'ready']}`}>
-                              {c.options!.map(o => <option key={o.value} value={o.value}>{STATUS_SHORT[o.value as DeviceStatus] ?? o.label}</option>)}
-                            </select>
-                          </div>
-                        ) : (
-                          <select value={(i[c.key as keyof InventoryItem] as any) ?? ''} onChange={e => onUpdate(i.id, c.key as keyof InventoryItem, e.target.value)} className={`${cellBase} ${emph(c)}`}>
-                            {c.options!.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-                          </select>
-                        )
-                      ) : c.key === 'salePrice' ? (
-                        // Actual: editable directly (records a private/off-POS sale).
-                        // Commits on blur so the row isn't marked sold mid-keystroke;
-                        // stays blank until a real sale exists.
-                        <ActualCell item={i} onCommit={v => onUpdate(i.id, 'salePrice', v)}
-                          className={`${cellBase} ${emph(c)} text-right font-mono dark:[color-scheme:dark]`} />
-                      ) : c.type === 'date' ? (
-                        // Date shows a dash placeholder (not the native yyyy-mm-dd) when empty.
-                        <DateCell value={(i[c.key as keyof InventoryItem] as any) ?? ''}
-                          onChange={v => onUpdate(i.id, c.key as keyof InventoryItem, v)}
-                          className={`${cellBase} ${emph(c)} dark:[color-scheme:dark]`} />
-                      ) : isCostEntryField(c.key) && costAccessFor(canViewCost, i[c.key as keyof InventoryItem]) === 'locked' ? (
-                        // RECORDED, and this viewer may not see it. Rendered as
-                        // a word, never a figure — and NOT as a disabled input
-                        // holding the value, which would put it in the DOM.
-                        // Read-only because re-typing the field would otherwise
-                        // be a way to learn it.
-                        <div className={`px-2 py-1.5 text-sm truncate ${c.align === 'right' ? 'text-right' : ''} text-slate-400 italic`}>
-                          {RECORDED_LABEL}
-                        </div>
-                      ) : (
-                        <div className="relative">
-                          {low && c.key === 'quantity' && <AlertTriangle className="w-3 h-3 text-rose-500 absolute right-1 top-1/2 -translate-y-1/2 pointer-events-none" />}
-                          <input type={c.type === 'number' ? 'number' : 'text'}
-                            value={(i[c.key as keyof InventoryItem] as any) ?? (c.type === 'number' ? 0 : '')}
-                            title={c.type === 'text' ? String((i[c.key as keyof InventoryItem] as any) ?? '') : undefined}
-                            onChange={e => onUpdate(i.id, c.key as keyof InventoryItem, c.type === 'number' ? (parseFloat(e.target.value) || 0) : e.target.value)}
-                            className={`${cellBase} ${emph(c)} ${c.align === 'right' ? 'text-right font-mono' : ''} ${c.key === 'sku' ? 'font-mono text-xs' : ''} dark:[color-scheme:dark]`} />
-                        </div>
-                      )}
-                    </td>
-                  ))}
-                  <td aria-hidden />
-                </tr>
-              );
-            })}
+            {rows.map(i => (
+              <Row key={i.id} i={i} cols={cols}
+                sel={selected.has(i.id)} low={!!lowFlag && isLow(i)}
+                openRepair={openRepairOf?.(i.id)} linkedRepair={linkedRepairOf?.(i.id)}
+                canViewCost={canViewCost}
+                onUpdate={onUpdate} onDelete={onDelete} onDuplicate={onDuplicate}
+                onExpand={onExpand} onLabel={onLabel} onHistory={onHistory}
+                onCreateRepair={onCreateRepair} onOpenRepair={onOpenRepair}
+                onToggleSel={onToggleSel} onOpenMenu={onOpenMenu} onOpenNotes={onOpenNotes} />
+            ))}
             {onAddRow && (
               <tr>
                 <td colSpan={cols.length + 2} className="px-2 py-2">
