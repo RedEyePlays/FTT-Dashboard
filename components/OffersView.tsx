@@ -22,7 +22,7 @@ import {
 } from '../domain/batchSelection';
 import { MAX_SELL_BATCH, SELL_BLOCK_NOTE, planSellBatch, sellBatchTooLargeMessage } from '../domain/sellBatch';
 import { ResponsiveDialog, EmptyState } from './responsive';
-import { NumberCell } from './NumberCell';
+import { NumberCell } from './gridCells';
 
 /**
  * WHOLESALE OFFERS — a saved batch you quote a buyer, then sell part of.

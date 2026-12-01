@@ -57,7 +57,11 @@ const setValue = (el: HTMLInputElement, value: string) => act(() => {
   setter.call(el, value);
   el.dispatchEvent(new Event('input', { bubbles: true }));
 });
-const blur = (el: HTMLElement) => act(() => { el.dispatchEvent(new FocusEvent('blur', { bubbles: true })); });
+// React attaches onBlur to the bubbling `focusout`; a non-bubbling
+// FocusEvent('blur') never reaches it. That went unnoticed while the cells
+// committed on `change` and the blur here was decorative — now that an edit
+// commits on blur, this is what actually lands it.
+const blur = (el: HTMLElement) => act(() => { el.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); });
 
 /**
  * The quick-add row, found by the previewed SKU sitting in it — and its TEXT

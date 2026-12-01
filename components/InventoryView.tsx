@@ -29,7 +29,7 @@ import {
   MAX_SELL_BATCH, SELL_BLOCK_NOTE, SellBatchPlan, describeSellBatch, planSellBatch,
   sellBatchTooLargeMessage,
 } from '../domain/sellBatch';
-import { NumberCell } from './NumberCell';
+import { NumberCell, TextCell } from './gridCells';
 import { useStableCallback } from '../hooks/useStableCallback';
 import { ItemFormModal } from './ItemFormModal';
 // Lazy: defers jsPDF (~390 kB) until a label is actually printed.
@@ -155,7 +155,7 @@ const profitOf = (i: InventoryItem) => i.salePrice ? i.salePrice - i.purchaseCos
 // input keeps focus across parent re-renders.
 /**
  * The Actual (sale price) cell — now a thin wrapper over the shared
- * draft-then-commit NumberCell (components/NumberCell.tsx), which was
+ * draft-then-commit NumberCell (components/gridCells.tsx), which was
  * extracted FROM this component when the offer screen needed an editable
  * Target. The only thing left here is the confirmation, which is specific to
  * this column.
@@ -2443,9 +2443,9 @@ const SheetRow: React.FC<RowProps> = ({
             // for byte what they rendered before.
             (i.listedPlatforms?.length || 0) > 0 ? (
               <div className="flex items-center gap-1 pr-1">
-                <input type="text" value={(i.item as any) ?? ''} title={computed}
+                <TextCell value={(i.item as any) ?? ''} title={computed}
                   placeholder={computed === '—' ? 'Item name' : computed}
-                  onChange={e => onUpdate(i.id, 'item', e.target.value)}
+                  onCommit={v => onUpdate(i.id, 'item', v)}
                   className={`${cellBase} flex-1 min-w-0 ${emph(c)}`} />
                 {/* ICON ONLY — no text at all. The platform name
                     lives in the hover title instead, which is
@@ -2459,9 +2459,9 @@ const SheetRow: React.FC<RowProps> = ({
                 </span>
               </div>
             ) : (
-              <input type="text" value={(i.item as any) ?? ''} title={computed}
+              <TextCell value={(i.item as any) ?? ''} title={computed}
                 placeholder={computed === '—' ? 'Item name' : computed}
-                onChange={e => onUpdate(i.id, 'item', e.target.value)}
+                onCommit={v => onUpdate(i.id, 'item', v)}
                 className={`${cellBase} ${emph(c)}`} />
             )
           ) : c.type === 'computed' ? (
@@ -2506,11 +2506,23 @@ const SheetRow: React.FC<RowProps> = ({
           ) : (
             <div className="relative">
               {low && c.key === 'quantity' && <AlertTriangle className="w-3 h-3 text-rose-500 absolute right-1 top-1/2 -translate-y-1/2 pointer-events-none" />}
-              <input type={c.type === 'number' ? 'number' : 'text'}
-                value={(i[c.key as keyof InventoryItem] as any) ?? (c.type === 'number' ? 0 : '')}
-                title={c.type === 'text' ? String((i[c.key as keyof InventoryItem] as any) ?? '') : undefined}
-                onChange={e => onUpdate(i.id, c.key as keyof InventoryItem, c.type === 'number' ? (parseFloat(e.target.value) || 0) : e.target.value)}
-                className={`${cellBase} ${emph(c)} ${c.align === 'right' ? 'text-right font-mono' : ''} ${c.key === 'sku' ? 'font-mono text-xs' : ''} dark:[color-scheme:dark]`} />
+              {/* EVERY editable cell now drafts and commits once. The number
+                  branch was NOT already doing this: only the Actual column
+                  went through NumberCell, so Purchase, Repair, Target,
+                  Quantity, Cost/unit, Selling and Low-stock all wrote a whole
+                  document per digit, exactly like the text cells.
+                  `zeroAs="zero"` keeps them printing "0" as they always have,
+                  so this is a write-path change and nothing moves on screen. */}
+              {c.type === 'number' ? (
+                <NumberCell value={(i[c.key as keyof InventoryItem] as any) ?? 0} zeroAs="zero"
+                  onCommit={v => onUpdate(i.id, c.key as keyof InventoryItem, v)}
+                  className={`${cellBase} ${emph(c)} ${c.align === 'right' ? 'text-right font-mono' : ''} dark:[color-scheme:dark]`} />
+              ) : (
+                <TextCell value={(i[c.key as keyof InventoryItem] as any) ?? ''}
+                  title={String((i[c.key as keyof InventoryItem] as any) ?? '')}
+                  onCommit={v => onUpdate(i.id, c.key as keyof InventoryItem, v)}
+                  className={`${cellBase} ${emph(c)} ${c.align === 'right' ? 'text-right font-mono' : ''} ${c.key === 'sku' ? 'font-mono text-xs' : ''} dark:[color-scheme:dark]`} />
+              )}
             </div>
           )}
         </td>
@@ -2554,7 +2566,7 @@ const Sheet: React.FC<{
 
   /**
    * The two row callbacks Sheet owns, made identity-stable so they do not
-   * break the memo on every row (see components/NumberCell.tsx's sibling
+   * break the memo on every row (see components/gridCells.tsx's sibling
    * reasoning and hooks/useStableCallback.ts). Both only ever set local state,
    * so there is nothing for a stale closure to get wrong.
    */
@@ -2740,32 +2752,66 @@ const Sheet: React.FC<{
 
 /* Full note viewer/editor — a responsive right-side drawer. Notes are truncated
    in the grid (capped ~300px); the full text is read and edited here. */
+/**
+ * THE NOTE EDITOR — the worst instance of the write-per-keystroke bug, and
+ * the one furthest from the grid.
+ *
+ * `onChange={e => { setText(…); onUpdate(item.id, 'notes', e.target.value); }}`
+ * wrote the whole item document and an audit entry on every character. A note
+ * is the one field people write PARAGRAPHS into: a line of repair history was
+ * a hundred-odd document writes and a hundred-odd audit entries.
+ *
+ * Same rule as the cells now: draft locally, write once when the edit is
+ * finished — here that is closing the drawer, by any of its three exits
+ * (Done, the X, the backdrop, Escape), plus an unmount flush so a close that
+ * skips the handler still saves.
+ */
 const NotesDrawer: React.FC<{ item: InventoryItem; onUpdate: (id: string, f: keyof InventoryItem, v: any) => void; onClose: () => void }> = ({ item, onUpdate, onClose }) => {
-  const [text, setText] = useState(String((item.notes as any) ?? ''));
+  const stored = String((item.notes as any) ?? '');
+  const [text, setText] = useState(stored);
+  const latest = useRef({ text, stored, onUpdate, id: item.id });
+  latest.current = { text, stored, onUpdate, id: item.id };
+  // `committed` is what stops one edit writing twice: Done commits, and the
+  // unmount that follows in the same tick would otherwise still see a draft
+  // differing from the (not yet refreshed) stored prop. Same reasoning as
+  // gridCells.tsx's.
+  const committed = useRef<string | null>(null);
+  const commit = () => {
+    const l = latest.current;
+    if (l.text === l.stored || committed.current === l.text) return;
+    committed.current = l.text;
+    l.onUpdate(l.id, 'notes', l.text);
+  };
+  // Flush on unmount: the drawer can go away without `requestClose` running
+  // (the row is deleted, the view unmounts), and a half-written note that
+  // vanishes is worse than the writes this removes.
+  useEffect(() => () => commit(), []);
+  const requestClose = () => { commit(); onClose(); };
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') requestClose(); };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [onClose]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const title = nameOf(item);
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 animate-fadeIn" role="dialog" aria-modal="true" aria-label="Note">
-      <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={onClose} />
+      <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={requestClose} />
       <div className="relative w-full max-w-md max-h-[85vh] bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xl flex flex-col">
         <div className="px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
           <div className="min-w-0">
             <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">Note</p>
             <h2 className="font-bold text-slate-800 dark:text-slate-100 truncate">{title}</h2>
           </div>
-          <button onClick={onClose} className="shrink-0 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200" aria-label="Close"><X className="w-5 h-5" /></button>
+          <button onClick={requestClose} className="shrink-0 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200" aria-label="Close"><X className="w-5 h-5" /></button>
         </div>
         <div className="p-5 flex-1 overflow-y-auto">
-          <textarea autoFocus value={text} onChange={e => { setText(e.target.value); onUpdate(item.id, 'notes', e.target.value); }}
+          <textarea autoFocus value={text} onChange={e => setText(e.target.value)} onBlur={commit}
             placeholder="Write a note for this item…"
             className="w-full h-full min-h-[240px] resize-none rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-3 text-sm text-slate-800 dark:text-slate-100 outline-none focus:ring-2 focus:ring-indigo-500" />
         </div>
         <div className="px-5 py-3 border-t border-slate-100 dark:border-slate-800 flex justify-end">
-          <button onClick={onClose} className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium">Done</button>
+          <button onClick={requestClose} className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-medium">Done</button>
         </div>
       </div>
     </div>
