@@ -79,6 +79,9 @@ const setValue = (el: HTMLInputElement, v: string) => {
 const typeString = (el: HTMLInputElement, text: string) => {
   for (let k = 1; k <= text.length; k++) setValue(el, text.slice(0, k));
 };
+/** React listens for the bubbling `focusout`, not `blur`. */
+const commit = (el: HTMLInputElement) =>
+  act(() => { el.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); });
 const searchBox = (host: HTMLElement) => host.querySelector('input[placeholder]') as HTMLInputElement;
 const textCell = (host: HTMLElement, rowIdx = 0, colIdx = 0) => {
   const row = host.querySelectorAll('tbody tr')[rowIdx];
@@ -119,22 +122,25 @@ describe('a keystroke does not re-render every row', () => {
     v.unmount();
   });
 
-  it('EDITING ONE CELL RE-RENDERS ONE ROW, not the other forty-nine', () => {
+  it('TYPING INTO A CELL RE-RENDERS NO ROWS AT ALL — the draft is local', () => {
+    // #242 got this to one row per character by memoising the row. It is now
+    // ZERO: the cell holds its own draft, so a keystroke changes nothing
+    // outside the input until the edit is finished.
     const v = mount();
     const cell = textCell(v.host, 0);
     __rowRenderCount.n = 0;
-    setValue(cell, 'Galaxy S24');
-    expect(__rowRenderCount.n).toBe(1);
+    typeString(cell, 'Galaxy S24');
+    expect(__rowRenderCount.n).toBe(0);
     v.unmount();
   });
 
-  it('a whole word typed into a cell renders that row once per character and no more', () => {
+  it('and committing it re-renders ONE row, not the other forty-nine', () => {
     const v = mount();
     const cell = textCell(v.host, 3);
-    __rowRenderCount.n = 0;
     typeString(cell, 'Galaxy');
-    // Six characters, one row each. Before: 6 × 50 = 300.
-    expect(__rowRenderCount.n).toBe(6);
+    __rowRenderCount.n = 0;
+    commit(cell);
+    expect(__rowRenderCount.n).toBe(1);
     v.unmount();
   });
 
@@ -184,11 +190,11 @@ describe('every character lands, in order', () => {
     const text = 'Samsung Galaxy S24 Ultra';
     typeString(cell, text);
     expect(cell.value).toBe(text);
-    // …and every keystroke was written through, in order, to that one field.
-    expect(v.saved).toHaveLength(text.length);
-    expect(v.saved.map(s => s.value as string)).toEqual(
-      Array.from({ length: text.length }, (_, k) => text.slice(0, k + 1)));
-    expect(v.saved.every(s => s.id === 'd0' && s.field === 'sku')).toBe(true);
+    // Nothing is written WHILE typing…
+    expect(v.saved).toHaveLength(0);
+    // …and finishing the edit writes it once, whole.
+    commit(cell);
+    expect(v.saved).toEqual([{ id: 'd0', field: 'sku', value: text }]);
     v.unmount();
   });
 });
