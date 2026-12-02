@@ -998,11 +998,34 @@ export interface RateChange {
 // 'B' is the same schedule shifted by exactly 7 days.
 export type PayGroup = 'A' | 'B';
 
+/**
+ * WHAT HAPPENS TO THE WEEK BETWEEN THE TWO GROUPS' SCHEDULES.
+ *
+ *   'separate' — the default and today's behaviour: the gap is paid as its own
+ *                short catch-up period, so every period keeps its normal
+ *                length.
+ *   'folded'   — the gap's days are paid as part of this person's FIRST period
+ *                in the new group, which therefore runs 21 days once.
+ *
+ * ABSENT MEANS 'separate', so every move recorded before this existed reads
+ * correctly with no migration, and nothing changes for a workspace that never
+ * asks for the fold.
+ */
+export type CatchUpTreatment = 'separate' | 'folded';
+
 export interface PayGroupChange {
   group: PayGroup;
   effectiveFrom: string;  // YYYY-MM-DD — always a pay-period boundary
   setBy: string;
   setAt: number;
+  /**
+   * The owner's choice for this move's catch-up week. It lives HERE, on the
+   * move itself, because the period it affects does not exist yet: pay periods
+   * are derived from the group timeline on every render
+   * (domain/payGroups.ts's payPeriodsForUser), so a decision held anywhere
+   * else would be gone on reload. Absent = 'separate'.
+   */
+  catchUp?: CatchUpTreatment;
 }
 
 /* ---------------- Locations (multi-store, stage 1) ---------------- */
@@ -1647,7 +1670,7 @@ export interface PayPeriodPaid {
   // record stays readable after the person moves groups. Absent on records
   // written before pay groups existed — all of which are group A regulars.
   payGroup?: PayGroup;
-  periodKind?: 'regular' | 'catchup';
+  periodKind?: 'regular' | 'catchup' | 'folded';
   // Hours split by the rate each was earned at, when a raise fell inside the
   // period (domain/payRates.ts). Absent when one rate applied throughout.
   rateSegments?: { rate: number; hours: number; gross: number }[];
@@ -1678,7 +1701,7 @@ export interface PayPeriodApproval {
   paidBreakReasons?: BreakReason[];
   // Same three as PayPeriodPaid — see its comments.
   payGroup?: PayGroup;
-  periodKind?: 'regular' | 'catchup';
+  periodKind?: 'regular' | 'catchup' | 'folded';
   rateSegments?: { rate: number; hours: number; gross: number }[];
 }
 

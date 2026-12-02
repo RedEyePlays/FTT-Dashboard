@@ -186,5 +186,15 @@ export const rateHistoryForDisplay = (
   u: Pick<AppUser, 'hourlyRate' | 'rateHistory'>,
 ): RateChange[] => [...rateTimeline(u)].reverse();
 
-export const effectiveFromLabel = (r: RateChange): string =>
+/**
+ * "from 2026-03-02", or "from the start" for the synthetic entry a legacy
+ * record seeds.
+ *
+ * Takes anything carrying an `effectiveFrom`, not only a RateChange: the pay
+ * GROUP history beside it on the same row is the same idea with a different
+ * value attached (domain/payGroups.ts's payGroupHistoryForDisplay), and
+ * describing it in a second vocabulary is how two lists that mean the same
+ * thing come to read differently.
+ */
+export const effectiveFromLabel = (r: { effectiveFrom: string }): string =>
   r.effectiveFrom ? `from ${r.effectiveFrom}` : 'from the start';

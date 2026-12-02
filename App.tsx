@@ -44,7 +44,7 @@ const PcBuildsView = lazy(() => import('./components/PcBuildsView').then(m => ({
 // Lazy like every other route: the Firebase Storage SDK and the image
 // resizing only load for the people who actually scan receipts.
 const ReceiptsView = lazy(() => import('./components/ReceiptsView').then(m => ({ default: m.ReceiptsView })));
-import { InventoryItem, ViewState, Note, Task, AppData, ChatMessage, DeviceBuyer, DropOff, Settlement, ItemKind, DeviceType, ActivityEntry, Customer, WorkspaceInvite, Role, Permission, Repair, RepairBatch, TimeEntry, PayPeriodPaid, PayPeriodApproval, BreakReason, SalesTransaction, CashReconciliation, StaffNote, BalancePayment, Expense, RecurringExpense, RefundSplit, StaffBonus, KioskStaff, CashDrawerEntry, AppUser, PcBuild, Receipt, ReceiptEntered, InventoryTransfer , Offer } from './types';
+import { InventoryItem, ViewState, Note, Task, AppData, ChatMessage, DeviceBuyer, DropOff, Settlement, ItemKind, DeviceType, ActivityEntry, Customer, WorkspaceInvite, Role, Permission, Repair, RepairBatch, TimeEntry, PayPeriodPaid, PayPeriodApproval, BreakReason, SalesTransaction, CashReconciliation, StaffNote, BalancePayment, Expense, RecurringExpense, RefundSplit, StaffBonus, KioskStaff, CashDrawerEntry, AppUser, PcBuild, Receipt, ReceiptEntered, InventoryTransfer , Offer, CatchUpTreatment } from './types';
 import { skuPrefix, nextSku } from './services/sku';
 import { BUILD_STATUS_LABEL, buildToInventoryItem } from './domain/pcBuild';
 import { REPAIR_PREFIX, BATCH_PREFIX, applyTechEdit, techUpdateAuditPlan, repairSalePrefill, completeRepair, completeRepairSale, dateToEpochMs, isRepairOpen, flagDeviceForRepair, restoredDeviceStatus } from './domain/repairs';
@@ -129,7 +129,8 @@ import {
 import { rateAtFor, applyRateChange, rateChangeAllowed, RATE_IN_PAID_PERIOD_MESSAGE } from './domain/payRates';
 import {
   UserPayPeriod, userPeriodKey, staffOnPeriod, applyGroupChange, moveAllowed,
-  MOVE_IN_PAID_PERIOD_MESSAGE, payGroupOf,
+  moveRefusalMessage, payGroupOf, PAY_GROUP_LABEL, DEFAULT_CATCH_UP,
+  cancelPendingMove, setCatchUpTreatment, foldAllowed, FOLD_SIGNED_OFF_MESSAGE, pendingMoveFor,
 } from './domain/payGroups';
 import { buildAlerts } from './domain/alerts';
 import { changedSettingsSections } from './domain/audit';
@@ -2552,28 +2553,109 @@ const App: React.FC = () => {
     const allowed = rateChangeAllowed(effectiveFrom, payPeriods, targetUid);
     if (!allowed.ok) { window.alert(RATE_IN_PAID_PERIOD_MESSAGE); return; }
     const next = applyRateChange(target, { rate, effectiveFrom, setBy: appUser.id, setAt: Date.now() }, todayISO());
-    updateUserDoc(targetUid, next).catch(() => {});
+    // Same silent catch as the pay-group move next door, and the same reason
+    // for fixing it: a failed write left the owner believing a rate they had
+    // just confirmed was recorded.
+    updateUserDoc(targetUid, next).catch(e => writeFailed(
+      'The pay rate change', e, `${target.email} is still on their previous rate.`,
+    ));
     audit('user.set_rate', 'user', targetUid,
       { hourlyRate: target.hourlyRate },
       { hourlyRate: next.hourlyRate, rate, effectiveFrom });
   };
 
+  /**
+   * EVERY PERIOD ALREADY SIGNED OFF for somebody — approved OR paid.
+   *
+   * A move is refused by what has been PAID (`moveAllowed`, unchanged). How a
+   * recorded move's catch-up week is paid is refused by either, because an
+   * approval is a frozen snapshot of a period's hours too, and folding
+   * changes which period those hours belong to.
+   */
+  const signedOffPeriods = useMemo(
+    () => [...payPeriods, ...payPeriodApprovals].map(p => ({ userId: p.userId, periodStart: p.periodStart, periodEnd: p.periodEnd })),
+    [payPeriods, payPeriodApprovals],
+  );
+
   // Which alternating pay week this person is on (domain/payGroups.ts). The
   // move takes effect at a period boundary and leaves ONE short catch-up
-  // period behind, so no shift falls into both groups or neither.
-  const handleSetPayGroup = (targetUid: string, group: 'A' | 'B', effectiveFrom: string) => {
+  // period behind, so no shift falls into both groups or neither — unless the
+  // owner chose to fold that week into the first new-group period, which
+  // covers exactly the same days in one period instead of two.
+  const handleSetPayGroup = (targetUid: string, group: 'A' | 'B', effectiveFrom: string, catchUp: CatchUpTreatment = DEFAULT_CATCH_UP) => {
     if (!uid || !appUser || !allow('users.manage')) return;
     const target = workspaceUsers.find(u => u.id === targetUid);
     if (!target) return;
     const verdict = moveAllowed(target, group, effectiveFrom, payPeriods, targetUid);
     if (verdict.ok !== true) {
-      if (verdict.reason === 'inside_paid_period') window.alert(MOVE_IN_PAID_PERIOD_MESSAGE);
+      // EVERY refusal is reported. This alerted only for 'inside_paid_period'
+      // and returned in silence for anything else; the message now comes from
+      // an exhaustive domain function, so a new reason cannot be a silent
+      // dead end (domain/payGroups.ts's moveRefusalMessage).
+      window.alert(moveRefusalMessage(verdict));
       return;
     }
-    const next = applyGroupChange(target, { group, effectiveFrom, setBy: appUser.id, setAt: Date.now() }, todayISO());
-    updateUserDoc(targetUid, next).catch(() => {});
+    const next = applyGroupChange(
+      target,
+      { group, effectiveFrom, setBy: appUser.id, setAt: Date.now(), ...(catchUp === 'folded' ? { catchUp } : {}) },
+      todayISO(),
+    );
+    // NOT a silent catch. On a failure the move the owner just confirmed does
+    // not exist, and since `payGroup` deliberately stays on today's group
+    // until the boundary, a failed write looked exactly like a working one.
+    updateUserDoc(targetUid, next).catch(e => writeFailed(
+      'The pay group move', e,
+      `${target.email} is still in ${PAY_GROUP_LABEL[payGroupOf(target)]} and no move is recorded.`,
+    ));
     audit('user.set_pay_group', 'user', targetUid,
-      { payGroup: payGroupOf(target) }, { payGroup: group, effectiveFrom });
+      { payGroup: payGroupOf(target) }, { payGroup: group, effectiveFrom, catchUp });
+  };
+
+  /**
+   * DROP A MOVE THAT HAS NOT TAKEN EFFECT YET.
+   *
+   * The entry is removed rather than countered with a second one pointing
+   * back: a "moved to the group they were already in" entry would sit in the
+   * history for good, reading as something that happened when nothing did.
+   * Only ever a future date — a landed move is history.
+   */
+  const handleCancelPayGroupMove = (targetUid: string, effectiveFrom: string) => {
+    if (!uid || !appUser || !allow('users.manage')) return;
+    const target = workspaceUsers.find(u => u.id === targetUid);
+    if (!target || effectiveFrom <= todayISO()) return;
+    const next = cancelPendingMove(target, effectiveFrom, todayISO());
+    updateUserDoc(targetUid, next).catch(e => writeFailed(
+      'Cancelling the pay group move', e, 'The move is still recorded and will take effect as planned.',
+    ));
+    audit('user.set_pay_group', 'user', targetUid,
+      { payGroup: payGroupOf(target), pendingFrom: effectiveFrom }, { payGroup: payGroupOf(target), cancelled: effectiveFrom });
+  };
+
+  /**
+   * CHANGE HOW A RECORDED MOVE'S CATCH-UP WEEK IS PAID.
+   *
+   * Allowed while the move is pending and NOTHING covering the gap has been
+   * approved or paid — the same line `moveAllowed` draws, through the same
+   * predicate (`signedOffCovering`). Safe to flip because the periods are
+   * derived from the timeline on every render and both shapes cover exactly
+   * the same calendar days; the only thing that changes is which period a
+   * day's hours are reviewed in.
+   */
+  const handleSetPayGroupCatchUp = (targetUid: string, effectiveFrom: string, catchUp: CatchUpTreatment) => {
+    if (!uid || !appUser || !allow('users.manage')) return;
+    const target = workspaceUsers.find(u => u.id === targetUid);
+    if (!target) return;
+    const verdict = foldAllowed(target, effectiveFrom, signedOffPeriods, targetUid, settings.payroll.cycle, settings.payroll.anchorISO);
+    if (verdict.ok !== true) {
+      if (verdict.reason === 'period_signed_off') window.alert(FOLD_SIGNED_OFF_MESSAGE);
+      return;
+    }
+    const next = setCatchUpTreatment(target, effectiveFrom, catchUp, todayISO());
+    updateUserDoc(targetUid, next).catch(e => writeFailed(
+      'That catch-up choice', e, 'The move is unchanged — its catch-up week is still paid as it was.',
+    ));
+    audit('user.set_pay_group', 'user', targetUid,
+      { effectiveFrom, catchUp: pendingMoveFor(target, todayISO())?.catchUp }, { effectiveFrom, catchUp });
   };
 
   // --- Staff notes (owner-only shoutout/notes log) ---
@@ -2853,7 +2935,7 @@ const App: React.FC = () => {
     staffOnPeriod(
       // isPayrollStaff excludes the kiosk DEVICE account — it has no shifts.
       workspaceUsers.filter(u => isPayrollStaff(u) && !approvedIds.has(u.id)),
-      period, settings.payroll.cycle,
+      period, settings.payroll.cycle, settings.payroll.anchorISO,
     )
       .filter(u => periodPayFor(timeEntries, u.id, u.hourlyRate, period, Date.now(), settings.operations.paidBreakReasons, rateAtFor(u)).hours > 0)
       .forEach(u => handleApprovePayPeriod(u.id, period));
@@ -4195,8 +4277,12 @@ const App: React.FC = () => {
               onSetKioskLocation={appUser.role === 'owner' ? handleSetKioskLocation : undefined}
               onChangeRate={allow('users.manage') ? handleChangeRate : undefined}
               onSetPayGroup={allow('users.manage') ? handleSetPayGroup : undefined}
+              onCancelPayGroupMove={allow('users.manage') ? handleCancelPayGroupMove : undefined}
+              onSetPayGroupCatchUp={allow('users.manage') ? handleSetPayGroupCatchUp : undefined}
               payCycle={settings.payroll.cycle}
               nextBoundaryISO={toISODate(payPeriodFor(Date.now(), PAY_CYCLE_DAYS[settings.payroll.cycle], settings.payroll.anchorISO).end)}
+              payAnchorISO={settings.payroll.anchorISO}
+              todayISO={todayISO()}
               onInvite={handleInvite}
               onDeleteInvite={handleDeleteInvite}
               onCreateUser={handleCreateUser}

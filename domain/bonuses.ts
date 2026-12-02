@@ -1,6 +1,6 @@
 import { AppUser, PayGroup, StaffBonus, BonusPaidFrom } from '../types';
 import { DrawerEffect } from './dropoffs';
-import { UserPayPeriod, groupOnDate, periodForDate } from './payGroups';
+import { UserPayPeriod, groupOnDate, periodForDate, periodKindSuffix } from './payGroups';
 import { PayCycle, periodEndInclusive, toISODate } from './timeclock';
 
 const round2 = (n: number): number => Math.round((n || 0) * 100) / 100;
@@ -169,7 +169,10 @@ export const bonusPeriodLabel = (resolved: ResolvedBonusPeriod): string => {
   }
   const start = toISODate(resolved.period.start);
   const end = toISODate(periodEndInclusive(resolved.period));
-  const kind = resolved.period.kind === 'catchup' ? ' (catch-up period)' : '';
+  // One vocabulary for what kind of period this is, shared with the payroll
+  // screen (domain/payGroups.ts) — a folded period reads as "includes the
+  // catch-up week" rather than as a catch-up period, which it is not.
+  const kind = periodKindSuffix(resolved.period.kind);
   return `Counts in the pay period ${start} → ${end}${kind}, group ${resolved.group}.`;
 };
 

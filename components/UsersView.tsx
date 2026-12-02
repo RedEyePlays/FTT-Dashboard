@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { Users, UserPlus, ShieldCheck, Ban, CheckCircle2, Trash2, Mail, Eye, DollarSign, KeyRound, X, Lock, MessageSquarePlus, AlertTriangle, RotateCcw, UserCog, Tablet, Store } from 'lucide-react';
-import { AppUser, WorkspaceInvite, Role, StaffNote, Location } from '../types';
+import { Users, UserPlus, ShieldCheck, Ban, CheckCircle2, Trash2, Mail, Eye, DollarSign, KeyRound, X, Lock, MessageSquarePlus, AlertTriangle, RotateCcw, UserCog, Tablet, Store, CalendarClock } from 'lucide-react';
+import { AppUser, WorkspaceInvite, Role, StaffNote, Location, PayGroup, CatchUpTreatment } from '../types';
 import { ROLE_LABEL } from '../services/rbac';
 import { canAssignPin, isValidPinFormat, PIN_MAX_LENGTH, canHaveKioskPin, isValidKioskPinFormat, KIOSK_PIN_LENGTH } from '../domain/pin';
 import { sortStaffNotes, canAddStaffNote } from '../domain/staffNotes';
@@ -9,8 +9,11 @@ import { useSubmitGuard } from '../hooks/useSubmitGuard';
 import { useEscapeKey } from '../hooks/useEscapeKey';
 import { selectOnFocus } from '../hooks/selectOnFocus';
 import { rateHistoryForDisplay, effectiveFromLabel } from '../domain/payRates';
-import { PAY_GROUPS, PAY_GROUP_LABEL, payGroupOf, payGroupsApply, WEEKLY_GROUPS_NOTE } from '../domain/payGroups';
-import { PayCycle } from '../domain/timeclock';
+import {
+  PAY_GROUPS, PAY_GROUP_LABEL, payGroupOf, payGroupsApply, WEEKLY_GROUPS_NOTE,
+  pendingMoveFor, payGroupHistoryForDisplay, catchUpPeriod, foldedPeriod, DEFAULT_CATCH_UP,
+} from '../domain/payGroups';
+import { PayCycle, toISODate } from '../domain/timeclock';
 import { activeLocations, permittedLocations, LOCATION_ACCESS_NOT_PAYROLL } from '../domain/locations';
 import { kioskStoreIssue, KIOSK_STORE_ISSUE_MESSAGE } from '../domain/kiosk';
 
@@ -25,13 +28,27 @@ interface Props {
   // Owner only. A rate change carries the date it takes effect: a raise must
   // not reprice hours already worked (domain/payRates.ts).
   onChangeRate?: (uid: string, rate: number, effectiveFrom: string) => void;
-  // Owner only. Which alternating pay week this person is on
-  // (domain/payGroups.ts). The move takes effect at a period boundary.
-  onSetPayGroup?: (uid: string, group: 'A' | 'B', effectiveFrom: string) => void;
+  /**
+   * Owner only. Which alternating pay week this person is on
+   * (domain/payGroups.ts). The move takes effect at a period boundary, and
+   * carries the owner's choice for the week between the two schedules: its own
+   * short catch-up period (the default) or folded into their first period in
+   * the new group.
+   */
+  onSetPayGroup?: (uid: string, group: PayGroup, effectiveFrom: string, catchUp: CatchUpTreatment) => void;
+  /** Call off a move that has not taken effect yet. */
+  onCancelPayGroupMove?: (uid: string, effectiveFrom: string) => void;
+  /** Change a recorded move's catch-up treatment, while that is still safe. */
+  onSetPayGroupCatchUp?: (uid: string, effectiveFrom: string, catchUp: CatchUpTreatment) => void;
   // The workspace pay cycle + the default boundary a change takes effect on,
   // so this screen can offer sensible dates without recomputing the schedule.
   payCycle?: PayCycle;
   nextBoundaryISO?: string;
+  // The workspace anchor and today, so the pay-group dialog can state the
+  // DATES the catch-up week covers, and the row can tell a pending move from
+  // a landed one. Both come from the one place that owns them (App.tsx).
+  payAnchorISO?: string;
+  todayISO?: string;
   onInvite: (email: string, role: Role) => void;
   onDeleteInvite: (email: string) => void;
   // Create a fully-usable account directly — email, password and an optional
@@ -331,31 +348,186 @@ const RateControl: React.FC<{
   );
 };
 
-// Owner-only pay-group picker. Hidden on a weekly cycle, where both groups
-// land on the same boundaries and the setting would do nothing.
+/**
+ * OWNER-ONLY PAY-GROUP PICKER. Hidden on a weekly cycle, where both groups
+ * land on the same boundaries and the setting would do nothing.
+ *
+ * WHAT WAS WRONG WITH IT. A move always takes effect at the next period
+ * boundary, so on the day it is made `payGroup` — which means "the group they
+ * are in TODAY" — is still the old one. This control read `payGroupOf(user)`,
+ * so the dropdown snapped straight back to the old group the moment the owner
+ * confirmed, and nothing anywhere said a move had been recorded. The data was
+ * right. The screen said the confirmed move had not happened.
+ *
+ * WHAT THE DROPDOWN SHOWS IS UNCHANGED: today's group. That is what the field
+ * means, and it is what the period list, the payroll screen and every paid
+ * record agree with — a dropdown showing the pending group would disagree with
+ * all of them. The pending move is shown BESIDE it instead, as a chip naming
+ * the group and the date, with the group history behind it in the same
+ * `from <date>` wording as the rate history on this row.
+ *
+ * `window.confirm` is gone because the move now carries a CHOICE (what happens
+ * to the catch-up week), which a yes/no box cannot ask. The dialog follows
+ * `RateControl` above: same shape, same history list, same vocabulary.
+ */
 const PayGroupControl: React.FC<{
   user: AppUser;
   nextBoundaryISO: string;
-  onChange: (group: 'A' | 'B', effectiveFrom: string) => void;
-}> = ({ user, nextBoundaryISO, onChange }) => {
+  todayISO: string;
+  payCycle: PayCycle;
+  payAnchorISO: string;
+  onChange: (group: PayGroup, effectiveFrom: string, catchUp: CatchUpTreatment) => void;
+  onCancelMove: (effectiveFrom: string) => void;
+  onSetCatchUp: (effectiveFrom: string, catchUp: CatchUpTreatment) => void;
+}> = ({ user, nextBoundaryISO, todayISO, payCycle, payAnchorISO, onChange, onCancelMove, onSetCatchUp }) => {
   const current = payGroupOf(user);
+  const pending = pendingMoveFor(user, todayISO);
+  const [target, setTarget] = useState<PayGroup | null>(null);
+  const history = payGroupHistoryForDisplay(user);
+
+  // The gap this move opens, for the dialog. DATES ONLY — see below.
+  const gap = target && target !== current
+    ? catchUpPeriod(nextBoundaryISO, current, target, payCycle, payAnchorISO)
+    : null;
+  const folded = gap ? foldedPeriod(gap, payCycle, payAnchorISO) : null;
+  const [catchUp, setCatchUp] = useState<CatchUpTreatment>(DEFAULT_CATCH_UP);
+
+  const openFor = (next: PayGroup) => {
+    setCatchUp(pending && pending.group === next ? pending.catchUp : DEFAULT_CATCH_UP);
+    setTarget(next);
+  };
+
+  const pick = (next: PayGroup) => {
+    // SELECTING TODAY'S GROUP WHILE A MOVE IS PENDING MEANS "CALL IT OFF".
+    // There are only two groups, so this is the only way the owner can say it,
+    // and `moveAllowed` would otherwise refuse it as a no-op move — the data
+    // handles one entry per boundary either way, and this makes the UI agree.
+    if (next === current) {
+      if (!pending) return;
+      if (window.confirm(
+        `Call off the move of ${user.email} to ${PAY_GROUP_LABEL[pending.group]} on ${pending.effectiveFrom}?\n\nThey stay in ${PAY_GROUP_LABEL[current]} and their pay periods do not change.`,
+      )) onCancelMove(pending.effectiveFrom);
+      return;
+    }
+    openFor(next);
+  };
+
+  const commit = () => {
+    if (!target) return;
+    onChange(target, nextBoundaryISO, catchUp);
+    setTarget(null);
+  };
+
+  const fmt = (ms: number) => toISODate(ms);
+  const dayCount = (a: number, b: number) => Math.round((b - a) / 86_400_000);
+
   return (
-    <label className="flex items-center gap-1 text-xs text-slate-600 dark:text-slate-300"
-      title={`Which alternating pay week this person is on. A move takes effect on ${nextBoundaryISO}, and the hours in between are paid as one short catch-up period.`}>
-      <UserCog className="w-3.5 h-3.5 text-slate-400" />
-      <select value={current}
-        onChange={e => {
-          const next = e.target.value as 'A' | 'B';
-          if (next === current) return;
-          if (!window.confirm(
-            `Move ${user.email} to ${PAY_GROUP_LABEL[next]} from ${nextBoundaryISO}?\n\nThe hours between their last ${PAY_GROUP_LABEL[current]} period and their first ${PAY_GROUP_LABEL[next]} period are paid once, as a short catch-up period. Nothing is lost and nothing is paid twice.`,
-          )) { e.target.value = current; return; }
-          onChange(next, nextBoundaryISO);
-        }}
-        className="p-1.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md text-sm">
-        {PAY_GROUPS.map(g => <option key={g} value={g}>{PAY_GROUP_LABEL[g]}</option>)}
-      </select>
-    </label>
+    <div className="flex items-center gap-1.5 flex-wrap">
+      <label className="flex items-center gap-1 text-xs text-slate-600 dark:text-slate-300"
+        title={`Which alternating pay week this person is on. A move takes effect on ${nextBoundaryISO}, and the week in between is paid either as one short catch-up period or folded into their first period in the new group.`}>
+        <UserCog className="w-3.5 h-3.5 text-slate-400" />
+        <select value={current} onChange={e => pick(e.target.value as PayGroup)}
+          aria-label={`Pay group for ${user.email}`}
+          className="p-1.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md text-sm">
+          {PAY_GROUPS.map(g => <option key={g} value={g}>{PAY_GROUP_LABEL[g]}</option>)}
+        </select>
+      </label>
+
+      {/* THE PENDING MOVE, ON SCREEN. This is the whole first bug: without it
+          the dropdown reverting is indistinguishable from the move failing. */}
+      {pending && (
+        <span data-testid="pending-move"
+          title={`Recorded. ${PAY_GROUP_LABEL[pending.from]} until ${pending.effectiveFrom}, then ${PAY_GROUP_LABEL[pending.group]}.`}
+          className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[11px] font-medium bg-indigo-50 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300">
+          <CalendarClock className="w-3 h-3" />
+          Moving to {PAY_GROUP_LABEL[pending.group]} on {pending.effectiveFrom}
+          <span className="text-indigo-400">
+            · {pending.catchUp === 'folded' ? 'catch-up folded in' : 'separate catch-up'}
+          </span>
+          <button onClick={() => onSetCatchUp(pending.effectiveFrom, pending.catchUp === 'folded' ? 'separate' : 'folded')}
+            aria-label="Change how the catch-up week is paid"
+            title={pending.catchUp === 'folded'
+              ? 'Pay the catch-up week as its own short period instead'
+              : 'Fold the catch-up week into their first period in the new group instead'}
+            className="underline decoration-dotted hover:text-indigo-900 dark:hover:text-indigo-100">change</button>
+          <button onClick={() => pick(current)} aria-label="Call off this pay group move"
+            title="Call off this move" className="text-indigo-400 hover:text-rose-500"><X className="w-3 h-3" /></button>
+        </span>
+      )}
+
+      {target && gap && folded && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4" onClick={() => setTarget(null)}>
+          <div className="bg-white dark:bg-slate-900 rounded-2xl w-full max-w-md border border-slate-200 dark:border-slate-700 p-5 space-y-3" onClick={e => e.stopPropagation()}>
+            <h3 className="font-bold text-slate-800 dark:text-slate-100">
+              Move to {PAY_GROUP_LABEL[target]} — {user.email}
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Takes effect on <span className="font-semibold">{nextBoundaryISO}</span>, the end of their current
+              pay period. Until then they stay in {PAY_GROUP_LABEL[current]} and nothing about their pay changes.
+            </p>
+
+            <div className="pt-1 space-y-2">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                The {dayCount(gap.start, gap.end)} days between the two schedules
+              </p>
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                {fmt(gap.start)} → {fmt(gap.end - 86_400_000)} falls between their last {PAY_GROUP_LABEL[current]} period
+                and their first {PAY_GROUP_LABEL[target]} one. Those hours are paid once, whichever option you pick.
+              </p>
+              {/* NO DOLLAR FIGURE HERE, DELIBERATELY. The gap is in the
+                  FUTURE — nobody has worked those hours yet, so any total
+                  shown at this moment would be an invention. The hours and
+                  what they are worth appear at payroll, when the period is
+                  ready, the same way every other period is reviewed. */}
+              <p className="text-[11px] text-slate-400">
+                No total yet: these days are in the future and nobody has worked them. The hours and
+                what they are worth show up in Payroll once the period has begun.
+              </p>
+
+              {([
+                { mode: 'separate' as const, title: 'Pay it as a short catch-up period', detail: `Its own period, ${fmt(gap.start)} → ${fmt(gap.end - 86_400_000)}. Every period keeps its normal length.` },
+                { mode: 'folded' as const, title: `Fold it into their first ${PAY_GROUP_LABEL[target]} period`, detail: `One period of ${dayCount(folded.start, folded.end)} days, ${fmt(folded.start)} → ${fmt(folded.end - 86_400_000)}, instead of a separate short one.` },
+              ]).map(o => (
+                <label key={o.mode} className={`block p-2 rounded-lg border cursor-pointer ${catchUp === o.mode ? 'border-indigo-400 bg-indigo-50/60 dark:bg-indigo-900/20' : 'border-slate-200 dark:border-slate-700'}`}>
+                  <span className="flex items-start gap-2">
+                    <input type="radio" name={`catchup-${user.id}`} value={o.mode} checked={catchUp === o.mode}
+                      onChange={() => setCatchUp(o.mode)} className="mt-0.5" />
+                    <span>
+                      <span className="block text-xs font-medium text-slate-700 dark:text-slate-200">
+                        {o.title}{o.mode === DEFAULT_CATCH_UP ? ' (default)' : ''}
+                      </span>
+                      <span className="block text-[11px] text-slate-500 dark:text-slate-400">{o.detail}</span>
+                    </span>
+                  </span>
+                </label>
+              ))}
+            </div>
+
+            {history.length > 0 && (
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400 mb-1">Pay group history</p>
+                <ul className="space-y-0.5 max-h-32 overflow-y-auto">
+                  {history.map((g, i) => (
+                    <li key={`${g.effectiveFrom}-${i}`} className="text-xs text-slate-600 dark:text-slate-300 flex justify-between gap-2">
+                      <span>{PAY_GROUP_LABEL[g.group]}{g.catchUp === 'folded' ? ' · catch-up folded in' : ''}</span>
+                      <span className="text-slate-400">{effectiveFromLabel(g)}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button onClick={() => setTarget(null)} className="px-3 py-1.5 text-sm rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">Cancel</button>
+              <button onClick={commit} aria-label="Record this pay group move"
+                className="px-3 py-1.5 text-sm rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-medium">
+                Move on {nextBoundaryISO}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
   );
 };
 
@@ -623,7 +795,7 @@ const CreateUserModal: React.FC<{
 };
 
 export const UsersView: React.FC<Props> = ({
-  me, users, invites, canManageAll = true, onSetRole, onSetDisabled, onSetAllowProfit, onChangeRate, onSetPayGroup, payCycle = 'biweekly', nextBoundaryISO = '', onInvite, onDeleteInvite, onCreateUser,
+  me, users, invites, canManageAll = true, onSetRole, onSetDisabled, onSetAllowProfit, onChangeRate, onSetPayGroup, onCancelPayGroupMove, onSetPayGroupCatchUp, payCycle = 'biweekly', nextBoundaryISO = '', payAnchorISO = '', todayISO = toISODate(Date.now()), onInvite, onDeleteInvite, onCreateUser,
   onSetPin, onSetKioskPin, onClearKioskPin, onCreateKioskDevice, onRevokeKioskDevice,
   canManageSecurity, autoLockMinutes, onSetAutoLockMinutes, onResetPassword,
   staffNotes = [], canManageStaffNotes = false, onAddStaffNote, onDeleteStaffNote,
@@ -907,7 +1079,10 @@ export const UsersView: React.FC<Props> = ({
                     control is hidden rather than left on screen doing nothing. */}
                 {canManageAll && onSetPayGroup && payGroupsApply(payCycle) && (
                   <PayGroupControl user={u} nextBoundaryISO={nextBoundaryISO}
-                    onChange={(g, from) => onSetPayGroup(u.id, g, from)} />
+                    todayISO={todayISO} payCycle={payCycle} payAnchorISO={payAnchorISO}
+                    onChange={(g, from, catchUp) => onSetPayGroup(u.id, g, from, catchUp)}
+                    onCancelMove={from => onCancelPayGroupMove?.(u.id, from)}
+                    onSetCatchUp={(from, catchUp) => onSetPayGroupCatchUp?.(u.id, from, catchUp)} />
                 )}
                 {canManageAll && onSetPayGroup && !payGroupsApply(payCycle) && (
                   <span className="text-[11px] text-slate-400" title={WEEKLY_GROUPS_NOTE}>No pay groups on a weekly cycle</span>
