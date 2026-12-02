@@ -159,19 +159,19 @@ describe('who is shown on a period', () => {
   it('each period shows only its own group\'s people, and legacy users are group A', () => {
     const periodA = { ...payPeriodFor(at('2026-03-04'), 14, ANCHOR), group: 'A' as const, kind: 'regular' as const };
     const periodB = { ...payPeriodFor(at('2026-03-04'), 14, anchorForGroup(ANCHOR, 'B', 'biweekly')), group: 'B' as const, kind: 'regular' as const };
-    expect(staffOnPeriod([a, b, legacy], periodA, 'biweekly').map(u => u.id)).toEqual(['a1', 'l1']);
-    expect(staffOnPeriod([a, b, legacy], periodB, 'biweekly').map(u => u.id)).toEqual(['b1']);
+    expect(staffOnPeriod([a, b, legacy], periodA, 'biweekly', ANCHOR).map(u => u.id)).toEqual(['a1', 'l1']);
+    expect(staffOnPeriod([a, b, legacy], periodB, 'biweekly', ANCHOR).map(u => u.id)).toEqual(['b1']);
   });
 
   it('a weekly cycle shows everybody on every period', () => {
     const p = { ...payPeriodFor(at('2026-03-04'), 7, ANCHOR), group: 'A' as const, kind: 'regular' as const };
-    expect(staffOnPeriod([a, b, legacy], p, 'weekly')).toHaveLength(3);
+    expect(staffOnPeriod([a, b, legacy], p, 'weekly', ANCHOR)).toHaveLength(3);
   });
 
   it('a catch-up period shows only the person who actually moved', () => {
     const moved = user({ id: 'm1', ...applyGroupChange(user({ payGroup: 'A' }), { group: 'B', effectiveFrom: '2026-03-02', setBy: 'o', setAt: 1 }, '2026-03-20') });
     const gap = catchUpPeriod('2026-03-02', 'A', 'B', 'biweekly', ANCHOR)!;
-    expect(staffOnPeriod([a, b, legacy, moved], gap, 'biweekly').map(u => u.id)).toEqual(['m1']);
+    expect(staffOnPeriod([a, b, legacy, moved], gap, 'biweekly', ANCHOR).map(u => u.id)).toEqual(['m1']);
   });
 });
 

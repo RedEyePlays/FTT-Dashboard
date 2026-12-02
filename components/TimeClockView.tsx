@@ -36,7 +36,7 @@ import { getStoreProfile } from './SettingsModal';
 import { rateAtFor, segmentsLabel } from '../domain/payRates';
 import {
   UserPayPeriod, payPeriodsForUser, userPeriodKey, staffOnPeriod, userPeriodLabel,
-  payGroupsApply, CATCHUP_NOTE,
+  payGroupsApply, periodKindNote,
 } from '../domain/payGroups';
 
 interface Props {
@@ -1108,9 +1108,12 @@ const PayrollSummary: React.FC<{
     // narrows to the people this period actually belongs to: a group A period
     // never lists group B, and a catch-up period lists only the person who
     // moved.
-    () => staffOnPeriod(users.filter(isPayrollStaff), period, payCycle)
+    // narrows to the people this period actually belongs to: a group A period
+    // never lists group B, a catch-up period lists only the person who moved,
+    // and a regular period skips anyone whose folded period has absorbed it.
+    () => staffOnPeriod(users.filter(isPayrollStaff), period, payCycle, payAnchorISO)
       .sort((a, b) => nameOf(a).localeCompare(nameOf(b))),
-    [users, period, payCycle],
+    [users, period, payCycle, payAnchorISO],
   );
 
   // WHICH STORES THIS BREAKDOWN COVERS. With a filter on, just that one —
@@ -1274,8 +1277,13 @@ const PayrollSummary: React.FC<{
         </div>
       </div>
 
-      {period.kind === 'catchup' && (
-        <p className="px-4 pt-3 text-xs text-indigo-600 dark:text-indigo-400">{CATCHUP_NOTE}</p>
+      {/* WHY THIS PERIOD IS NOT THE USUAL LENGTH. A catch-up period is
+          shorter than 14 days and a folded one is 21, and both look like a
+          bug beside everyone else's. The note names which it is and says the
+          hours are paid once; the wording comes from domain/payGroups.ts so
+          the screen, the period dropdown and a pay stub agree. */}
+      {periodKindNote(period.kind) && (
+        <p className="px-4 pt-3 text-xs text-indigo-600 dark:text-indigo-400">{periodKindNote(period.kind)}</p>
       )}
       <p className="px-4 pt-3 text-xs text-slate-400">
         Gross pay is hours × rate for review only — this records no payment and moves no money. Approve, then pay employees outside this app, then mark the period paid.
