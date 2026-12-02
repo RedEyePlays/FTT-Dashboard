@@ -293,6 +293,10 @@ describe('WHAT EACH STAGE DID, AND DID NOT, CHANGE', () => {
       'components/StoreScopePicker.tsx', 'hooks/useReportScope.ts',
       'components/ReportsView.tsx', 'components/OwnerAnalytics.tsx',
       'components/Dashboard.tsx',
+      // The shift editor NAMES the two fields it must never touch (a shift
+      // belongs to the store it started at, for its whole life) — it reads
+      // neither, and `shiftEditPreview` spreads the entry so both survive.
+      'domain/timeclock.ts', 'domain/shiftEdit.test.ts',
       // A recurring template carries the tag its generated expenses get.
       'domain/expenses.ts', 'domain/expenses.test.ts',
       'components/reportsStoreScope.test.tsx',

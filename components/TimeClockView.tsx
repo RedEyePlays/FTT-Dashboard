@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   Clock, LogIn, LogOut, Coffee, Play, Check, DollarSign, CalendarDays, Undo2, X, AlertTriangle, Wrench, History,
-  ClipboardCheck, Printer, Download, ChevronDown, ChevronRight, Store, UserCheck,
+  ClipboardCheck, Printer, Download, ChevronDown, ChevronRight, Store, UserCheck, Pencil,
 } from 'lucide-react';
 import { AppUser, TimeEntry, PayPeriodPaid, PayPeriodApproval, BreakReason, StaffBonus, BonusPaidFrom, Location } from '../types';
 import {
@@ -16,7 +16,9 @@ import {
   toISODate, periodEndInclusive, entriesOnDate, PayPeriod, PayCycle, PAY_CYCLE_DAYS,
   isMissedClockOut, missedClockOuts, isValidClockOutCorrection, isCorrectedEntry, payrollFlagsFor,
   isLongShift, DEFAULT_LONG_SHIFT_HOURS,
+  ShiftEdit, validateShiftEdit, shiftEditChanges, shiftEditPreview, correctionHistoryLines,
 } from '../domain/timeclock';
+import { newId } from '../domain/ids';
 import {
   isoDateInZone, toZonedInput, fromZonedInput, safeZone, shopTimeNote, zoneCity,
   deviceDiffersFromShop,
@@ -64,6 +66,15 @@ interface Props {
   // Owner/manager only (same gate as canManagePayroll): fix a shift someone
   // forgot to clock out of, by setting its actual clock-out time.
   onCorrectClockOut: (entryId: string, newClockOut: number) => void;
+  /**
+   * OWNER ONLY ('payroll.editShifts' — see services/rbac.ts and types.ts): fix
+   * a shift's clock-in, clock-out and breaks from the row where the mistake is
+   * noticed. A manager has neither this flag nor the handler, so the pencil
+   * never renders for them and they keep exactly the clock-out-only fixer they
+   * have today. firestore.rules enforces the same boundary server-side.
+   */
+  canEditShifts?: boolean;
+  onEditShift?: (entryId: string, edit: ShiftEdit, note: string) => void;
   // Jump to Users, so the payroll screen's "no rate set" warning links straight
   // to where the rate is actually set.
   onOpenUsers?: () => void;
@@ -126,6 +137,7 @@ const fmtElapsed = (ms: number): string => {
 export const TimeClockView: React.FC<Props> = ({
   me, users, entries, payPeriods, payPeriodApprovals, payCycle, payAnchorISO, canManagePayroll, canMarkPaid,
   onClockIn, onClockOut, onStartBreak, onEndBreak, onApprovePeriod, onApproveAllPeriod, onMarkPaid, onUnmarkPaid, onCorrectClockOut, onOpenUsers,
+  canEditShifts = false, onEditShift,
   staffBonuses = [], canAddBonus = false, onSaveBonus, onDeleteBonus, paidBreakReasons = [],
   paidBreakReasonsUpdatedAt, shopTimeZone, longShiftHours = DEFAULT_LONG_SHIFT_HOURS,
   locations = [],
@@ -246,7 +258,7 @@ export const TimeClockView: React.FC<Props> = ({
         <StoreScope stores={visibleStores} value={storeFilter} onChange={setStoreFilter} />
       )}
 
-      {canManagePayroll && <DailyHours users={users} entries={scopedEntries} now={now} onCorrectClockOut={onCorrectClockOut} paidBreakReasons={paidBreakReasons} zone={shopTimeZone} longShiftHours={longShiftHours} />}
+      {canManagePayroll && <DailyHours users={users} entries={scopedEntries} allEntries={entries} now={now} onCorrectClockOut={onCorrectClockOut} canEditShifts={canEditShifts} onEditShift={onEditShift} paidBreakReasons={paidBreakReasons} zone={shopTimeZone} longShiftHours={longShiftHours} />}
 
       {/* --- Payroll summary (owner/manager) ------------------------------ */}
       {canManagePayroll && (
@@ -272,6 +284,8 @@ export const TimeClockView: React.FC<Props> = ({
           now={now}
           canApprove={canManagePayroll}
           canMarkPaid={canMarkPaid}
+          canEditShifts={canEditShifts}
+          onEditShift={onEditShift}
           onApprovePeriod={onApprovePeriod}
           onApproveAllPeriod={onApproveAllPeriod}
           onMarkPaid={onMarkPaid}
@@ -581,7 +595,220 @@ const ClockOutFixer: React.FC<{
   );
 };
 
-const DailyHours: React.FC<{ users: AppUser[]; entries: TimeEntry[]; now: number; onCorrectClockOut: (entryId: string, newClockOut: number) => void; paidBreakReasons?: PaidBreakReasons; zone?: string; longShiftHours?: number }> = ({ users, entries, now, onCorrectClockOut, paidBreakReasons = [], zone, longShiftHours = DEFAULT_LONG_SHIFT_HOURS }) => {
+/* ---------------- The full shift editor (owner only) ---------------- */
+/**
+ * A WRONG SHIFT, FIXED FROM THE ROW WHERE IT IS NOTICED.
+ *
+ * `ClockOutFixer` above can only move a clock-out. A clock-in typed by the
+ * kiosk a quarter of an hour early, a lunch nobody punched, a bank run punched
+ * twice — none of those could be corrected from the app at all, and payroll is
+ * where every one of them is spotted.
+ *
+ * THE SAME TIME INTERPRETATION AS EVERY OTHER BOX ON THIS SCREEN: every
+ * datetime-local here is SHOP wall-clock time, converted by the same
+ * toShopInput/fromShopInput pair, labelled with the shop's city, and showing
+ * what the typed clock-in means on this device when the two differ. A second
+ * interpretation living in one editor is the bug domain/shopTime.ts exists to
+ * have ended.
+ *
+ * VALIDATION IS NOT WRITTEN HERE. It is domain/timeclock.ts's
+ * `validateShiftEdit`, the same function App.tsx re-runs before it writes, so
+ * the reasons on screen and the reasons for a refusal cannot drift apart. The
+ * preview hours come from the same `workedHours` the table and the pay stub
+ * use, so the shop's paid-break rules apply to the preview exactly as they
+ * will to the saved shift.
+ *
+ * LOCATION IS NOT EDITABLE AND IS NOT TOUCHED. A shift belongs to the store it
+ * started at, for its whole life (see TimeEntry in types.ts) — moving the
+ * clock-in time does not move the shop.
+ */
+interface BreakDraft { id: string; start: string; end: string; reason: BreakReason; note: string }
+
+const ShiftEditor: React.FC<{
+  entry: TimeEntry;
+  /** Every entry that could collide — the overlap check filters it itself. */
+  others: TimeEntry[];
+  now: number;
+  zone?: string;
+  paidBreakReasons?: PaidBreakReasons;
+  onCancel: () => void;
+  onSave: (edit: ShiftEdit, note: string) => void;
+}> = ({ entry, others, now, zone, paidBreakReasons = [], onCancel, onSave }) => {
+  const [clockIn, setClockIn] = useState(() => toShopInput(entry.clockIn, zone));
+  const [clockOut, setClockOut] = useState(() => (entry.clockOut != null ? toShopInput(entry.clockOut, zone) : ''));
+  const [breaks, setBreaks] = useState<BreakDraft[]>(() => (entry.breaks || []).map(b => ({
+    id: b.id,
+    start: toShopInput(b.start, zone),
+    end: b.end != null ? toShopInput(b.end, zone) : '',
+    reason: b.reason,
+    note: b.note || '',
+  })));
+  const [note, setNote] = useState('');
+
+  useEscapeKey(onCancel);
+
+  const edit: ShiftEdit = useMemo(() => ({
+    clockIn: fromShopInput(clockIn, zone),
+    ...(clockOut ? { clockOut: fromShopInput(clockOut, zone) } : {}),
+    breaks: breaks.map(b => ({
+      id: b.id,
+      start: fromShopInput(b.start, zone),
+      ...(b.end ? { end: fromShopInput(b.end, zone) } : {}),
+      reason: b.reason,
+      // A note is only ever offered for 'other', matching the kiosk's break
+      // picker — so switching a break's reason away from 'other' drops it.
+      ...(b.reason === 'other' && b.note.trim() ? { note: b.note.trim() } : {}),
+    })),
+  }), [clockIn, clockOut, breaks, zone]);
+
+  const problems = validateShiftEdit(entry, edit, now, others);
+  const changes = shiftEditChanges(entry, edit);
+  const beforeHours = workedHours(entry, now, paidBreakReasons);
+  // Only previewed once the edit is sound: hours computed from an invalid
+  // shift are a number nobody should be reading off the screen.
+  const afterHours = problems.length === 0 ? workedHours(shiftEditPreview(entry, edit), now, paidBreakReasons) : null;
+  const offset = deviceDiffersFromShop(now, zone);
+  const canSave = problems.length === 0 && changes.length > 0 && note.trim().length > 0;
+  const maxNow = toShopInput(now, zone);
+  const stillOpen = entry.clockOut == null;
+
+  const setBreak = (id: string, patch: Partial<BreakDraft>) =>
+    setBreaks(bs => bs.map(b => (b.id === id ? { ...b, ...patch } : b)));
+
+  const timeInput = 'px-2 py-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-xs text-slate-900 dark:text-slate-100 dark:[color-scheme:dark]';
+
+  return (
+    <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-2.5 space-y-2.5 text-left">
+      <p className="text-xs text-slate-500 dark:text-slate-400">
+        Edit this shift
+        <span className="font-semibold"> in {safeZone(zone) ? `${zoneCity(zone)} (shop) time` : 'this device\'s time'}</span>.
+        {' '}The original punch is kept in the correction history.
+      </p>
+
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <label className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+          Clock in
+          <input type="datetime-local" aria-label="Clock in" value={clockIn} max={maxNow}
+            onChange={e => setClockIn(e.target.value)} className={timeInput} />
+        </label>
+        <label className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+          Clock out
+          <input type="datetime-local" aria-label="Clock out" value={clockOut} max={maxNow}
+            onChange={e => setClockOut(e.target.value)} className={timeInput} />
+        </label>
+        {/* An open shift may be edited and LEFT OPEN — someone still on the
+            clock whose clock-in was wrong should not have to be clocked out to
+            fix it. Entering a clock-out closes it. */}
+        {stillOpen && !clockOut && (
+          <span className="text-[11px] text-emerald-600 dark:text-emerald-400">Still on the clock — leave blank to keep the shift open.</span>
+        )}
+      </div>
+
+      <div className="space-y-1.5">
+        <p className="text-[10px] uppercase tracking-wider text-slate-400">Breaks</p>
+        {breaks.length === 0 && <p className="text-xs text-slate-400">No breaks on this shift.</p>}
+        {breaks.map(b => (
+          <div key={b.id} className="flex flex-wrap items-center gap-2">
+            <input type="datetime-local" aria-label="Break start" value={b.start} max={maxNow}
+              onChange={e => setBreak(b.id, { start: e.target.value })} className={timeInput} />
+            <span className="text-xs text-slate-400">to</span>
+            <input type="datetime-local" aria-label="Break end" value={b.end} max={maxNow}
+              onChange={e => setBreak(b.id, { end: e.target.value })} className={timeInput} />
+            <select aria-label="Break reason" value={b.reason}
+              onChange={e => setBreak(b.id, { reason: e.target.value as BreakReason })}
+              className={timeInput}>
+              {BREAK_REASONS.map(r => (
+                // Which reasons the shop pays through is asked of the same
+                // domain predicate the hours use, rather than re-derived from
+                // the settings array here — so the label beside a reason and
+                // the figure in the preview can never disagree.
+                <option key={r.id} value={r.id}>
+                  {r.label}{isPaidBreak({ id: 'x', start: 0, reason: r.id }, paidBreakReasons) ? ' (paid)' : ''}
+                </option>
+              ))}
+            </select>
+            {b.reason === 'other' && (
+              <input type="text" aria-label="Break note" placeholder="What for?" value={b.note}
+                onChange={e => setBreak(b.id, { note: e.target.value })} className={`${timeInput} w-36`} />
+            )}
+            <button onClick={() => setBreaks(bs => bs.filter(x => x.id !== b.id))}
+              title="Remove this break" aria-label="Remove this break"
+              className="p-0.5 text-slate-400 hover:text-rose-500"><X className="w-3.5 h-3.5" /></button>
+          </div>
+        ))}
+        <button onClick={() => setBreaks(bs => [...bs, {
+          // Pre-filled at the clock-in so the row starts inside the shift —
+          // an empty box reads as an error the moment it appears.
+          id: newId(), start: clockIn, end: '', reason: 'lunch', note: '',
+        }])}
+          className="text-[11px] text-indigo-600 hover:text-indigo-700 dark:text-indigo-400">+ Add a break</button>
+      </div>
+
+      <label className="block text-xs text-slate-600 dark:text-slate-300">
+        Why this change <span className="text-rose-500">*</span>
+        <input type="text" aria-label="Why this change" value={note} onChange={e => setNote(e.target.value)}
+          placeholder="e.g. kiosk clock-in was 15 min early"
+          className="mt-1 w-full px-2 py-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-xs text-slate-900 dark:text-slate-100" />
+      </label>
+
+      {/* THE NEW NUMBER BESIDE THE OLD ONE, from the same workedHours the
+          period total and the pay stub use — so the shop's paid-break rules
+          are already applied to what is previewed here. */}
+      <p className="text-xs text-slate-600 dark:text-slate-300">
+        Hours: <span className="tabular-nums font-semibold">{beforeHours.toFixed(2)}</span>
+        {afterHours != null && (
+          <>
+            {' → '}
+            <span className={`tabular-nums font-semibold ${afterHours === beforeHours ? '' : afterHours < beforeHours ? 'text-amber-600 dark:text-amber-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+              {afterHours.toFixed(2)}
+            </span>
+          </>
+        )}
+      </p>
+
+      {problems.length > 0 && (
+        <ul className="text-xs text-rose-500 space-y-0.5">
+          {/* De-duplicated: three breaks in the future is one thing to fix. */}
+          {[...new Set(problems.map(p => p.message))].map(m => <li key={m}>{m}</li>)}
+        </ul>
+      )}
+      {problems.length === 0 && changes.length === 0 && (
+        <p className="text-xs text-slate-400">Nothing changed yet.</p>
+      )}
+      {problems.length === 0 && offset && isFinite(edit.clockIn) && (
+        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+          That clock-in is <span className="font-semibold">{new Date(edit.clockIn).toLocaleString()}</span> on this device.
+        </p>
+      )}
+
+      <div className="flex items-center gap-2">
+        <button onClick={() => canSave && onSave(edit, note.trim())} disabled={!canSave}
+          aria-label="Save shift changes"
+          className="px-3 py-1 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white rounded-md text-xs font-medium">Save</button>
+        <button onClick={onCancel} className="px-3 py-1 text-xs text-slate-500 hover:text-slate-700">Cancel</button>
+        {!note.trim() && problems.length === 0 && changes.length > 0 && (
+          <span className="text-[11px] text-slate-400">A reason is required.</span>
+        )}
+      </div>
+    </div>
+  );
+};
+
+/* ---------------- The "corrected" marker ---------------- */
+// Shown on any shift with a correction history, in Daily Hours and in the
+// payroll breakdown, with every correction listed in its tooltip. The lines
+// come from domain/timeclock.ts, which is the one place that knows a
+// correction has two shapes — a legacy clock-out-only one and a shift edit.
+const CorrectedMarker: React.FC<{ entry: TimeEntry; zone?: string }> = ({ entry, zone }) => (
+  <span
+    title={correctionHistoryLines(entry, ms => fmtTime(ms, zone), ms => fmtDateTime(ms, zone)).join('\n')}
+    className="inline-flex items-center gap-0.5 ml-1.5 text-[10px] text-slate-400 cursor-help"
+  >
+    <History className="w-3 h-3" /> corrected
+  </span>
+);
+
+const DailyHours: React.FC<{ users: AppUser[]; entries: TimeEntry[]; allEntries: TimeEntry[]; now: number; onCorrectClockOut: (entryId: string, newClockOut: number) => void; canEditShifts?: boolean; onEditShift?: (entryId: string, edit: ShiftEdit, note: string) => void; paidBreakReasons?: PaidBreakReasons; zone?: string; longShiftHours?: number }> = ({ users, entries, allEntries, now, onCorrectClockOut, canEditShifts = false, onEditShift, paidBreakReasons = [], zone, longShiftHours = DEFAULT_LONG_SHIFT_HOURS }) => {
   // The date pickers and the range filter work in SHOP dates, so a row
   // cannot appear under a date outside the range the reader selected — which
   // is what happens the moment display and filtering use different zones.
@@ -589,6 +816,9 @@ const DailyHours: React.FC<{ users: AppUser[]; entries: TimeEntry[]; now: number
   const [from, setFrom] = useState(today);
   const [to, setTo] = useState(today);
   const [fixing, setFixing] = useState<string | null>(null); // entry id being corrected
+  // The full editor's own open row. One at a time: opening either closes the
+  // other, so two editors can never be typing into the same shift at once.
+  const [editing, setEditing] = useState<string | null>(null);
   // Normalize an inverted range so From ≤ To either way it's typed.
   const [lo, hi] = from <= to ? [from, to] : [to, from];
 
@@ -708,10 +938,7 @@ const DailyHours: React.FC<{ users: AppUser[]; entries: TimeEntry[]; now: number
                                 {stale ? 'Missed clock-out' : 'On the clock'}
                               </span>
                             ) : fmtTime(e.clockOut!, zone)}
-                            {hasCorrections && (
-                              <span title={e.corrections!.map(c => `${c.fromClockOut ? fmtTime(c.fromClockOut, zone) : 'open'} → ${fmtTime(c.toClockOut, zone)} by ${c.correctedByEmail || c.correctedBy} on ${fmtDateTime(c.correctedAt, zone)}${c.note ? ` — ${c.note}` : ''}`).join('\n')}
-                                className="inline-flex items-center gap-0.5 ml-1.5 text-[10px] text-slate-400 cursor-help"><History className="w-3 h-3" /> corrected</span>
-                            )}
+                            {hasCorrections && <CorrectedMarker entry={e} zone={zone} />}
                           </td>
                           <td className="py-1 text-right text-slate-700 dark:text-slate-200 tabular-nums">
                             <span className="inline-flex items-center gap-2 justify-end">
@@ -735,9 +962,21 @@ const DailyHours: React.FC<{ users: AppUser[]; entries: TimeEntry[]; now: number
                                   no new permission, and the write still goes
                                   through correctClockOut so the original value and
                                   who changed it are kept. */}
-                              <button onClick={() => setFixing(fixing === e.id ? null : e.id)}
+                              <button onClick={() => { setEditing(null); setFixing(fixing === e.id ? null : e.id); }}
                                 title={isClockedIn(e) ? 'Fix clock-out' : 'Correct this clock-out'}
                                 className="p-0.5 text-slate-400 hover:text-indigo-600"><Wrench className="w-3.5 h-3.5" /></button>
+                              {/* THE OWNER ALSO GETS THE FULL EDITOR HERE, beside
+                                  the wrench rather than instead of it: the wrench
+                                  is the one-field fast path for the common case (a
+                                  forgotten clock-out), and it is also exactly what
+                                  a MANAGER keeps — unchanged, under payroll.manage.
+                                  The pencil is the clock-in/breaks editor, and it
+                                  is owner-only (payroll.editShifts). */}
+                              {canEditShifts && onEditShift && (
+                                <button onClick={() => { setFixing(null); setEditing(editing === e.id ? null : e.id); }}
+                                  title="Edit this shift" aria-label="Edit this shift"
+                                  className="p-0.5 text-slate-400 hover:text-indigo-600"><Pencil className="w-3.5 h-3.5" /></button>
+                              )}
                             </span>
                           </td>
                         </tr>
@@ -747,6 +986,19 @@ const DailyHours: React.FC<{ users: AppUser[]; entries: TimeEntry[]; now: number
                               <ClockOutFixer entry={e} now={now} zone={zone}
                                 onCancel={() => setFixing(null)}
                                 onSave={t => { onCorrectClockOut(e.id, t); setFixing(null); }} />
+                            </td>
+                          </tr>
+                        )}
+                        {editing === e.id && onEditShift && (
+                          <tr>
+                            <td colSpan={singleDay ? 3 : 4} className="py-2">
+                              {/* `allEntries`, not the store-filtered/date-ranged
+                                  list this table renders: an overlap is an overlap
+                                  whichever store or day the other shift is on. */}
+                              <ShiftEditor entry={e} others={allEntries} now={now} zone={zone}
+                                paidBreakReasons={paidBreakReasons}
+                                onCancel={() => setEditing(null)}
+                                onSave={(edit, note) => { onEditShift(e.id, edit, note); setEditing(null); }} />
                             </td>
                           </tr>
                         )}
@@ -779,6 +1031,9 @@ const PayrollSummary: React.FC<{
   now: number;
   canApprove: boolean;
   canMarkPaid: boolean;
+  // Owner-only shift editing — see the Props block at the top of this file.
+  canEditShifts?: boolean;
+  onEditShift?: (entryId: string, edit: ShiftEdit, note: string) => void;
   onApprovePeriod: (userId: string, period: PayPeriod) => void;
   onApproveAllPeriod: (period: PayPeriod) => void;
   onMarkPaid: (userId: string, period: PayPeriod) => void;
@@ -804,7 +1059,7 @@ const PayrollSummary: React.FC<{
   visibleStores?: Location[];
   storeFilter?: string;
   defaultLocationId?: string;
-}> = ({ users, entries, payPeriods, payPeriodApprovals, payCycle, payAnchorISO, now, canApprove, canMarkPaid, onApprovePeriod, onApproveAllPeriod, onMarkPaid, onUnmarkPaid, staffBonuses = [], canAddBonus = false, onAddBonus, onDeleteBonus, paidBreakReasons = [], paidBreakReasonsUpdatedAt, onOpenUsers, zone, longShiftHours = DEFAULT_LONG_SHIFT_HOURS, locations = [], visibleStores = [], storeFilter = '', defaultLocationId = '' }) => {
+}> = ({ users, entries, payPeriods, payPeriodApprovals, payCycle, payAnchorISO, now, canApprove, canMarkPaid, canEditShifts = false, onEditShift, onApprovePeriod, onApproveAllPeriod, onMarkPaid, onUnmarkPaid, staffBonuses = [], canAddBonus = false, onAddBonus, onDeleteBonus, paidBreakReasons = [], paidBreakReasonsUpdatedAt, onOpenUsers, zone, longShiftHours = DEFAULT_LONG_SHIFT_HOURS, locations = [], visibleStores = [], storeFilter = '', defaultLocationId = '' }) => {
   const days = PAY_CYCLE_DAYS[payCycle];
   // BOTH GROUPS' periods, newest first. On a bi-weekly cycle the two groups are
   // paid on alternating weeks (domain/payGroups.ts), so the picker interleaves
@@ -832,6 +1087,8 @@ const PayrollSummary: React.FC<{
   const period = periods[Math.min(periodIdx, Math.max(0, periods.length - 1))]
     ?? { ...recentPayPeriods(now, 1, days, payAnchorISO)[0], group: 'A' as const, kind: 'regular' as const };
   const [expanded, setExpanded] = useState<string | null>(null);
+  // Which shift's inline editor is open, by entry id. One at a time.
+  const [editingShift, setEditingShift] = useState<string | null>(null);
 
   const paidByKey = useMemo(() => {
     const m = new Map<string, PayPeriodPaid>();
@@ -1111,7 +1368,9 @@ const PayrollSummary: React.FC<{
                 <React.Fragment key={user.id}>
                   <tr className="border-b border-slate-100 dark:border-slate-800/60">
                     <td className="py-2.5 pl-1">
-                      <button onClick={() => setExpanded(isOpen ? null : user.id)} className="p-0.5 text-slate-400 hover:text-indigo-600">
+                      <button onClick={() => setExpanded(isOpen ? null : user.id)}
+                        aria-label={`${isOpen ? 'Hide' : 'Show'} ${nameOf(user)}'s shifts`}
+                        className="p-0.5 text-slate-400 hover:text-indigo-600">
                         {isOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
                       </button>
                     </td>
@@ -1234,13 +1493,23 @@ const PayrollSummary: React.FC<{
                           <table className="w-full text-xs">
                             <thead className="text-[10px] uppercase tracking-wider text-slate-400"><tr>
                               <th className="text-left py-1 pr-4">Date</th><th className="text-left py-1 pr-4">In</th><th className="text-left py-1 pr-4">Out</th><th className="text-left py-1 pr-4">Breaks</th><th className="text-right py-1">Hours</th>
+                              {/* The edit column. Only there for an owner, so
+                                  nothing on a manager's screen moves. */}
+                              {canEditShifts && onEditShift && <th className="py-1 pl-2" />}
                             </tr></thead>
                             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                               {shifts.map(e => (
-                                <tr key={e.id}>
+                                <React.Fragment key={e.id}>
+                                <tr>
                                   <td className="py-1 pr-4 text-slate-500 dark:text-slate-400">{fmtDate(e.clockIn, zone)}</td>
                                   <td className="py-1 pr-4 tabular-nums">{fmtTime(e.clockIn, zone)}</td>
-                                  <td className="py-1 pr-4 tabular-nums">{e.clockOut ? fmtTime(e.clockOut, zone) : '—'}</td>
+                                  <td className="py-1 pr-4 tabular-nums">
+                                    {e.clockOut ? fmtTime(e.clockOut, zone) : '—'}
+                                    {/* An edited shift says so, with every
+                                        correction in the tooltip — the same
+                                        marker Daily Hours has always shown. */}
+                                    {isCorrectedEntry(e) && <CorrectedMarker entry={e} zone={zone} />}
+                                  </td>
                                   {/* Named, so a paid lunch and an unpaid bank
                                       run on the same shift are told apart. */}
                                   <td className="py-1 pr-4">
@@ -1251,7 +1520,33 @@ const PayrollSummary: React.FC<{
                                     ))}
                                   </td>
                                   <td className="py-1 text-right tabular-nums" title={shiftHoursLabel(shiftHours(e, now, paidBreakReasons), paidBreakReasons)}>{workedHours(e, now, paidBreakReasons).toFixed(2)}</td>
+                                  {/* THE PENCIL, AFTER HOURS. This table was
+                                      read-only: the shift whose clock-in is
+                                      wrong is noticed HERE, and the only fix
+                                      in the app was a clock-out-only wrench in
+                                      a different section. Owner only. */}
+                                  {canEditShifts && onEditShift && (
+                                    <td className="py-1 pl-2 text-right">
+                                      <button onClick={() => setEditingShift(editingShift === e.id ? null : e.id)}
+                                        title="Edit this shift" aria-label="Edit this shift"
+                                        className="p-0.5 text-slate-400 hover:text-indigo-600"><Pencil className="w-3.5 h-3.5" /></button>
+                                    </td>
+                                  )}
                                 </tr>
+                                {canEditShifts && onEditShift && editingShift === e.id && (
+                                  <tr>
+                                    <td colSpan={6} className="py-2">
+                                      {/* `entries` is the FULL list (see the
+                                          call site) — an overlap is an overlap
+                                          whichever store or period it is on. */}
+                                      <ShiftEditor entry={e} others={entries} now={now} zone={zone}
+                                        paidBreakReasons={paidBreakReasons}
+                                        onCancel={() => setEditingShift(null)}
+                                        onSave={(edit, note) => { onEditShift(e.id, edit, note); setEditingShift(null); }} />
+                                    </td>
+                                  </tr>
+                                )}
+                                </React.Fragment>
                               ))}
                             </tbody>
                           </table>

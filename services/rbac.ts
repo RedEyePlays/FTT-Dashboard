@@ -7,7 +7,7 @@ const ALL: Permission[] = [
   'builds.manage',
   'cash.log', 'cash.reconcile',
   'reports.view', 'reports.profit.summary', 'reports.profit.detailed',
-  'users.manage', 'users.tech', 'users.pin', 'security.manage', 'timeclock.use', 'payroll.manage', 'closeout.view',
+  'users.manage', 'users.tech', 'users.pin', 'security.manage', 'timeclock.use', 'payroll.manage', 'payroll.editShifts', 'closeout.view',
   'audit.view', 'backup.export', 'settings.manage', 'staffNotes.manage',
   'expenses.add', 'expenses.viewAll',
 ];
@@ -26,6 +26,10 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     'builds.manage',
     'cash.log', 'cash.reconcile',
     'reports.view', 'audit.view', 'users.tech', 'users.pin', 'security.manage',
+    // NOTE: 'payroll.editShifts' is deliberately NOT here. A manager keeps the
+    // clock-out fixer that payroll.manage has always given them; moving a
+    // clock-in or editing a break is owner-only (see types.ts, and the
+    // isOwnerOf condition on clockIn/breaks in firestore.rules).
     'timeclock.use', 'payroll.manage', 'closeout.view',
     // A manager may ENTER an expense but not browse the ledger: 'expenses.add'
     // without 'expenses.viewAll'. Their Expenses tab shows only rows they
@@ -45,7 +49,8 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
   // auditLogs entry), not from blocking the action at the counter.
   //
   // What deliberately stays manager/owner-only: inventory.delete, all of
-  // users.*, security.manage, settings.manage, payroll.manage, backup.export,
+  // users.*, security.manage, settings.manage, payroll.manage,
+  // payroll.editShifts (owner only — not even a manager has it), backup.export,
   // staffNotes.manage, audit.view, closeout.view, repairs.performance, BOTH
   // expense permissions (an employee has no expense access at all — no entry,
   // no tab, no read; expense amounts are cost/profit-sensitive), and

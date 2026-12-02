@@ -95,6 +95,13 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   'timeclock.clock_out': 'Clocked out',
   'timeclock.break_start': 'Break started',
   'timeclock.break_end': 'Break ended',
+  // A manager's clock-out-only fix. KEPT, and not renamed: every historical
+  // entry carries this action string and must keep resolving to a label.
+  'timeclock.correct_clock_out': 'Clock-out corrected',
+  // The owner's full shift edit (clock-in, clock-out and/or breaks) — a
+  // distinct action, so the two are told apart in the Audit Log rather than
+  // the wider edit hiding behind the narrower name.
+  'timeclock.edit_shift': 'Shift edited',
   'timeclock.mark_paid': 'Pay period marked paid',
   'timeclock.unmark_paid': 'Pay period reopened',
   // Settings / data

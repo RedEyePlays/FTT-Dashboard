@@ -1,4 +1,7 @@
-import { TimeEntry, TimeBreak, BreakReason, TimeEntryCorrection, AppUser, PayPeriodPaid } from '../types';
+import {
+  TimeEntry, TimeBreak, BreakReason, TimeEntryCorrection, TimeEntryFieldChange,
+  AppUser, PayPeriodPaid, PayPeriodApproval,
+} from '../types';
 
 // --- Time clock: pure hours & pay math --------------------------------------
 //
@@ -405,6 +408,297 @@ export const correctClockOut = (
     note: opts?.note,
   };
   return { ...entry, clockOut: newClockOut, corrections: [...(entry.corrections || []), correction] };
+};
+
+// --- Editing a whole shift (owner only — 'payroll.editShifts') ---------------
+//
+// THE GAP THIS FILLS. `correctClockOut` above can only move a clock-out, and
+// only from Daily Hours. A shift whose CLOCK-IN is wrong, or that is missing a
+// lunch, or that carries a break somebody punched by mistake, could not be
+// fixed from the app at all — and payroll is where the mistake is noticed.
+//
+// Everything below is pure. The validation is deliberately separate from the
+// apply, so the screen can show exactly why a save is refused while it is
+// being typed, and so neither can be skipped by a future second editor.
+
+/** The editable shape of a shift: the three things an edit may change. */
+export interface ShiftEdit {
+  clockIn: number;
+  /** Absent leaves an open shift open. A CLOSED shift may not be reopened. */
+  clockOut?: number;
+  breaks: TimeBreak[];
+}
+
+export type ShiftEditProblemCode =
+  | 'clock-in-missing'
+  | 'clock-out-before-in'
+  | 'future'
+  | 'reopen'
+  | 'break-backwards'
+  | 'break-outside-shift'
+  | 'breaks-overlap'
+  | 'shift-overlap';
+
+export interface ShiftEditProblem {
+  code: ShiftEditProblemCode;
+  /** Shown to the person editing, as-is. */
+  message: string;
+}
+
+/** The shift as `edit` would leave it — what the preview and the apply share. */
+export const shiftEditPreview = (entry: TimeEntry, edit: ShiftEdit): TimeEntry => ({
+  // Spread FIRST so everything not editable here survives untouched — in
+  // particular `locationId` / `locationSource`. A shift belongs to where it
+  // started (see the TimeEntry comment in types.ts): moving the clock-in time
+  // does not move the shop, and this editor never writes either field.
+  ...entry,
+  clockIn: edit.clockIn,
+  clockOut: edit.clockOut,
+  breaks: edit.breaks,
+});
+
+/** A break's effective end for validation: its own end, or the shift's. */
+const breakEndFor = (b: TimeBreak, shiftEndMs: number): number =>
+  b.end != null && isFinite(b.end) ? b.end : shiftEndMs;
+
+/** Do two closed [start, end) ranges overlap at all? Touching is not overlap. */
+const overlaps = (aStart: number, aEnd: number, bStart: number, bEnd: number): boolean =>
+  aStart < bEnd && bStart < aEnd;
+
+/**
+ * EVERY REASON THIS EDIT WOULD BE WRONG, not just the first.
+ *
+ * `others` is every OTHER time entry that could collide — the caller passes
+ * the same person's entries; entries for anybody else, and this entry itself,
+ * are filtered out here so a caller cannot get that filter wrong.
+ *
+ * An OPEN shift stays valid: its end for every check is `now`, which is also
+ * what `shiftEnd` uses for pay, so a break on an open shift is bounded by the
+ * same instant that is being paid up to.
+ */
+export const validateShiftEdit = (
+  entry: TimeEntry,
+  edit: ShiftEdit,
+  now: number,
+  others: TimeEntry[] = [],
+): ShiftEditProblem[] => {
+  const problems: ShiftEditProblem[] = [];
+  const add = (code: ShiftEditProblemCode, message: string) => problems.push({ code, message });
+
+  if (!isFinite(edit.clockIn)) {
+    add('clock-in-missing', 'A shift needs a clock-in time.');
+    return problems; // nothing else can be judged without it
+  }
+
+  const closed = edit.clockOut != null && isFinite(edit.clockOut);
+  if (!closed && entry.clockOut != null) {
+    // Blanking the clock-out would make a finished shift start accruing hours
+    // up to `now` again (see `shiftEnd`). That is never the intent, and the
+    // damage grows silently for as long as nobody notices.
+    add('reopen', 'A shift that has been clocked out cannot be reopened. Set the right clock-out time instead.');
+  }
+  if (closed && (edit.clockOut as number) <= edit.clockIn) {
+    add('clock-out-before-in', 'Clock-out must be after clock-in.');
+  }
+  if (edit.clockIn > now) add('future', 'Clock-in is in the future.');
+  if (closed && (edit.clockOut as number) > now) add('future', 'Clock-out is in the future.');
+
+  const end = closed ? (edit.clockOut as number) : now;
+  const breaks = edit.breaks || [];
+
+  breaks.forEach(b => {
+    const start = b.start;
+    const bEnd = breakEndFor(b, end);
+    if (!isFinite(start)) {
+      add('break-backwards', 'Every break needs a start time.');
+      return;
+    }
+    if (b.end != null && isFinite(b.end) && b.end < start) {
+      add('break-backwards', 'A break cannot end before it starts.');
+    }
+    if (start > now || (b.end != null && isFinite(b.end) && b.end > now)) {
+      add('future', 'A break is in the future.');
+    }
+    // Both ends must sit inside the shift. `start < clockIn` is the one that
+    // matters most in practice: moving a clock-in forward past a break leaves
+    // break time outside the shift, which `breakMs` would then clamp into
+    // silence rather than report.
+    if (start < edit.clockIn || bEnd > end) {
+      add('break-outside-shift', 'Every break must be inside the shift.');
+    }
+  });
+
+  // Overlap is checked on the breaks SORTED BY START, so the message does not
+  // depend on the order the rows happen to be in on screen.
+  const sorted = breaks
+    .filter(b => isFinite(b.start))
+    .map(b => ({ start: b.start, end: breakEndFor(b, end) }))
+    .sort((a, b) => a.start - b.start);
+  for (let i = 1; i < sorted.length; i++) {
+    if (sorted[i].start < sorted[i - 1].end) {
+      add('breaks-overlap', 'Two breaks overlap.');
+      break;
+    }
+  }
+
+  const clash = others.find(o =>
+    o.id !== entry.id
+    && o.userId === entry.userId
+    && isFinite(o.clockIn)
+    && overlaps(edit.clockIn, end, o.clockIn, shiftEnd(o, now)));
+  if (clash) {
+    add('shift-overlap', 'This would overlap another shift for the same person.');
+  }
+
+  return problems;
+};
+
+/** Convenience for a Save button: nothing wrong with this edit. */
+export const isValidShiftEdit = (
+  entry: TimeEntry, edit: ShiftEdit, now: number, others: TimeEntry[] = [],
+): boolean => validateShiftEdit(entry, edit, now, others).length === 0;
+
+/** True when two breaks differ in any stored field (not merely in identity). */
+const breakDiffers = (a: TimeBreak, b: TimeBreak): boolean =>
+  a.start !== b.start || a.end !== b.end || a.reason !== b.reason || (a.note || '') !== (b.note || '');
+
+/**
+ * WHAT THIS EDIT ACTUALLY CHANGED, field by field, before and after.
+ *
+ * Breaks are matched BY ID, so a break whose time was moved reads as one
+ * 'edited' change rather than a removal plus an addition — the history is
+ * meant to answer "what happened to that lunch", and an id is the only thing
+ * that survives a change to every other field.
+ */
+export const shiftEditChanges = (entry: TimeEntry, edit: ShiftEdit): TimeEntryFieldChange[] => {
+  const changes: TimeEntryFieldChange[] = [];
+  if (entry.clockIn !== edit.clockIn) {
+    changes.push({ field: 'clockIn', from: entry.clockIn, to: edit.clockIn });
+  }
+  if ((entry.clockOut ?? undefined) !== (edit.clockOut ?? undefined)) {
+    changes.push({ field: 'clockOut', ...(entry.clockOut != null ? { from: entry.clockOut } : {}), ...(edit.clockOut != null ? { to: edit.clockOut } : {}) });
+  }
+  const before = entry.breaks || [];
+  const after = edit.breaks || [];
+  const byId = new Map(before.map(b => [b.id, b]));
+  after.forEach(b => {
+    const was = byId.get(b.id);
+    if (!was) changes.push({ field: 'break', breakId: b.id, change: 'added', toBreak: b });
+    else if (breakDiffers(was, b)) changes.push({ field: 'break', breakId: b.id, change: 'edited', fromBreak: was, toBreak: b });
+  });
+  const keptIds = new Set(after.map(b => b.id));
+  before.forEach(b => {
+    if (!keptIds.has(b.id)) changes.push({ field: 'break', breakId: b.id, change: 'removed', fromBreak: b });
+  });
+  return changes;
+};
+
+/**
+ * Apply a shift edit, APPENDING to the correction history rather than
+ * replacing it. Pure: returns the next entry, touches no Firestore.
+ *
+ * The note is REQUIRED. Someone reading this shift next month needs to know
+ * why its numbers are not the numbers that were punched, and the one moment
+ * anybody knows that is the moment of the edit.
+ *
+ * NO HOURS FIELD IS WRITTEN. Hours and pay stay derived from clockIn/clockOut/
+ * breaks by `workedHours` and `periodPayFor`, so the period total, the Approve
+ * flow and the pay stub all recompute from the edited entry with no second
+ * copy of the answer to go stale.
+ */
+export const applyShiftEdit = (
+  entry: TimeEntry,
+  edit: ShiftEdit,
+  correctedBy: string,
+  now: number,
+  opts: { note: string; correctedByEmail?: string },
+): TimeEntry => {
+  const correction: TimeEntryCorrection = {
+    correctedBy,
+    correctedByEmail: opts.correctedByEmail,
+    correctedAt: now,
+    note: opts.note,
+    changes: shiftEditChanges(entry, edit),
+  };
+  return {
+    ...shiftEditPreview(entry, edit),
+    corrections: [...(entry.corrections || []), correction],
+  };
+};
+
+/**
+ * ONE CORRECTION, AS LINES OF TEXT — and the only place that knows a
+ * correction comes in two shapes (see TimeEntryCorrection in types.ts).
+ *
+ * `fmt` formats an epoch ms; the caller supplies one that renders SHOP time,
+ * so this stays free of timezone concerns and of React.
+ */
+export const correctionLines = (c: TimeEntryCorrection, fmt: (ms: number) => string): string[] => {
+  const changes = c.changes || [];
+  if (changes.length === 0) {
+    // LEGACY: a clock-out-only correction, rendered exactly as it always was.
+    if (c.toClockOut == null) return [];
+    return [`Clock-out ${c.fromClockOut != null ? fmt(c.fromClockOut) : 'open'} → ${fmt(c.toClockOut)}`];
+  }
+  const breakLabel = (b: TimeBreak): string =>
+    `${breakReasonLabel(b.reason)} ${fmt(b.start)}–${b.end != null ? fmt(b.end) : 'open'}`;
+  return changes.map(ch => {
+    if (ch.field === 'clockIn' || ch.field === 'clockOut') {
+      const name = ch.field === 'clockIn' ? 'Clock-in' : 'Clock-out';
+      return `${name} ${ch.from != null ? fmt(ch.from) : 'open'} → ${ch.to != null ? fmt(ch.to) : 'open'}`;
+    }
+    if (ch.change === 'added') return `Break added: ${ch.toBreak ? breakLabel(ch.toBreak) : '—'}`;
+    if (ch.change === 'removed') return `Break removed: ${ch.fromBreak ? breakLabel(ch.fromBreak) : '—'}`;
+    return `Break changed: ${ch.fromBreak ? breakLabel(ch.fromBreak) : '—'} → ${ch.toBreak ? breakLabel(ch.toBreak) : '—'}`;
+  });
+};
+
+/** Every correction on a shift, oldest first, as display lines with who/when. */
+export const correctionHistoryLines = (
+  e: TimeEntry,
+  fmt: (ms: number) => string,
+  fmtWhen: (ms: number) => string,
+): string[] =>
+  (e.corrections || []).flatMap(c => {
+    const who = `${c.correctedByEmail || c.correctedBy} on ${fmtWhen(c.correctedAt)}`;
+    const suffix = `by ${who}${c.note ? ` — ${c.note}` : ''}`;
+    const lines = correctionLines(c, fmt);
+    return lines.length ? lines.map(l => `${l} ${suffix}`) : [`Corrected ${suffix}`];
+  });
+
+// --- Is this shift's pay period already signed off? -------------------------
+//
+// ONE FUNCTION, SO NO EDITOR CAN SKIP THE CHECK. The clock-out fixer grew this
+// warning first; the shift editor needs exactly the same one, and a third
+// editor later will too. Approvals and paid records are FROZEN SNAPSHOTS and
+// are never rewritten by an edit — the point of the warning is that the
+// underlying hours will no longer agree with what was reviewed or paid.
+
+export type PeriodLock = 'open' | 'approved' | 'paid';
+
+export interface PeriodLockContext {
+  payPeriods: PayPeriodPaid[];
+  approvals: PayPeriodApproval[];
+  cycleDays: number;
+  anchorISO: string;
+}
+
+/** 'paid' wins over 'approved': the money has already moved. */
+export const periodLockFor = (entry: TimeEntry, ctx: PeriodLockContext): PeriodLock => {
+  const period = payPeriodFor(entry.clockIn, ctx.cycleDays, ctx.anchorISO);
+  const startISO = toISODate(period.start);
+  if (ctx.payPeriods.some(p => p.userId === entry.userId && p.periodStart === startISO)) return 'paid';
+  if (ctx.approvals.some(a => a.userId === entry.userId && a.periodStart === startISO)) return 'approved';
+  return 'open';
+};
+
+/**
+ * The exact wording the clock-out fixer has always used, kept verbatim so a
+ * manager sees no change, and reused by the shift editor.
+ */
+export const PERIOD_LOCK_WARNING: Record<'approved' | 'paid', string> = {
+  paid: 'This shift was already paid out as part of a closed pay period. Editing it will not change the amount already paid. Continue anyway?',
+  approved: 'This shift is in a pay period that was already approved but not yet paid. The approved hours will no longer match once this is corrected — re-approve after saving. Continue anyway?',
 };
 
 // --- Pay --------------------------------------------------------------------

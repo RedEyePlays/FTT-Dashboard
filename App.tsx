@@ -124,6 +124,7 @@ const CorrectFloatModal = lazy(() => import('./components/CorrectFloatModal').th
 import {
   openEntryFor, isOnBreak, periodPayFor, paidKey, toISODate, PayPeriod, correctClockOut, isValidClockOutCorrection,
   payrollDue, PAY_CYCLE_DAYS, payPeriodFor, isPayrollStaff,
+  ShiftEdit, applyShiftEdit, isValidShiftEdit, periodLockFor, PERIOD_LOCK_WARNING,
 } from './domain/timeclock';
 import { rateAtFor, applyRateChange, rateChangeAllowed, RATE_IN_PAID_PERIOD_MESSAGE } from './domain/payRates';
 import {
@@ -2728,33 +2729,80 @@ const App: React.FC = () => {
     });
   };
 
-  // Owner/manager correction of a missed clock-out (gated the same as the rest
-  // of Daily Hours / Payroll, via payroll.manage). Appends to the entry's
-  // correction history rather than overwriting, and records a matching audit
-  // entry (before/after) so the change is visible in the Audit Log too.
+  // --- Correcting somebody's hours -----------------------------------------
+  //
+  // TWO EDITORS, ONE SET OF RULES. The narrow one (a manager fixing a missed
+  // clock-out, gated by payroll.manage) and the full one (the owner editing a
+  // clock-in, a clock-out or a break, gated by payroll.editShifts) both append
+  // to the entry's correction history rather than overwriting it, both write a
+  // matching audit entry, and both go through the one approved/paid check
+  // below.
+
+  /**
+   * THE APPROVED/PAID CHECK, IN ONE PLACE.
+   *
+   * If this entry's clock-in falls inside a period already marked paid (or
+   * already approved but not yet paid) for this user, warn before editing.
+   * Neither PayPeriodPaid nor PayPeriodApproval get touched by either write —
+   * both are frozen snapshots — but the underlying hours would now disagree
+   * with what was reviewed/paid, and an approval reviewed before the change
+   * would otherwise go stale with no visible sign of it.
+   *
+   * Shared by BOTH editors (and whatever third editor comes next) rather than
+   * copied into each, so no editor can quietly ship without it. The decision
+   * itself is domain/timeclock.ts's `periodLockFor`; the only thing here is
+   * the confirm dialog, which is the part that needs a browser.
+   */
+  const confirmAgainstSignedOffPeriod = (target: TimeEntry): boolean => {
+    const lock = periodLockFor(target, {
+      payPeriods, approvals: payPeriodApprovals,
+      cycleDays: PAY_CYCLE_DAYS[settings.payroll.cycle], anchorISO: settings.payroll.anchorISO,
+    });
+    if (lock === 'open') return true;
+    return window.confirm(PERIOD_LOCK_WARNING[lock]);
+  };
+
   const handleCorrectClockOut = (entryId: string, newClockOut: number) => {
     if (!uid || !appUser || !allow('payroll.manage')) return;
     const target = timeEntries.find(e => e.id === entryId);
     if (!target || !isValidClockOutCorrection(target, newClockOut, Date.now())) return;
-    // If this entry's clock-in falls inside a period already marked paid (or
-    // already approved but not yet paid) for this user, warn before editing.
-    // Neither PayPeriodPaid nor PayPeriodApproval get touched by this write —
-    // both are frozen snapshots — but the underlying hours would now
-    // disagree with what was reviewed/paid, and an approval reviewed before
-    // this correction would otherwise go stale with no visible sign of it.
-    const period = payPeriodFor(target.clockIn, PAY_CYCLE_DAYS[settings.payroll.cycle], settings.payroll.anchorISO);
-    const periodStartISO = toISODate(period.start);
-    const alreadyPaid = payPeriods.some(p => p.userId === target.userId && p.periodStart === periodStartISO);
-    const alreadyApproved = payPeriodApprovals.some(a => a.userId === target.userId && a.periodStart === periodStartISO);
-    if (alreadyPaid && !window.confirm('This shift was already paid out as part of a closed pay period. Editing it will not change the amount already paid. Continue anyway?')) {
-      return;
-    }
-    if (!alreadyPaid && alreadyApproved && !window.confirm('This shift is in a pay period that was already approved but not yet paid. The approved hours will no longer match once this is corrected — re-approve after saving. Continue anyway?')) {
-      return;
-    }
+    if (!confirmAgainstSignedOffPeriod(target)) return;
     const next = correctClockOut(target, newClockOut, appUser.id, Date.now(), { correctedByEmail: appUser.email });
     saveTimeEntry(uid, next).catch(() => {});
     audit('timeclock.correct_clock_out', 'timeEntry', entryId, { clockOut: target.clockOut }, { clockOut: newClockOut });
+  };
+
+  /**
+   * THE OWNER'S FULL SHIFT EDIT — clock-in, clock-out and breaks.
+   *
+   * Owner-only, by 'payroll.editShifts' (services/rbac.ts), and enforced again
+   * in firestore.rules: changing `clockIn`, or another person's `breaks`, on
+   * an existing timeEntry requires the owner role there too, so this gate
+   * being wrong cannot by itself let a manager through.
+   *
+   * The validation is the SAME pure function the editor shows its errors from
+   * (`validateShiftEdit`), re-run here against the live entry list — the
+   * screen's copy could be a second stale, and an overlap check is only worth
+   * anything against the current data.
+   */
+  const handleEditShift = (entryId: string, edit: ShiftEdit, note: string) => {
+    if (!uid || !appUser || !allow('payroll.editShifts')) return;
+    const target = timeEntries.find(e => e.id === entryId);
+    if (!target || !note.trim()) return;
+    if (!isValidShiftEdit(target, edit, Date.now(), timeEntries)) return;
+    if (!confirmAgainstSignedOffPeriod(target)) return;
+    const next = applyShiftEdit(target, edit, appUser.id, Date.now(), { note: note.trim(), correctedByEmail: appUser.email });
+    saveTimeEntry(uid, next).catch(() => {});
+    // ONE AUDIT ENTRY PER SAVE, with before and after — the same shape
+    // timeclock.correct_clock_out writes, under its own action name. The
+    // values are kept FLAT (break count, not the break array) so
+    // domain/audit.ts's auditChangeSummary can render the one-line diff the
+    // Audit Log table and its CSV export both use; the per-break before/after
+    // detail lives on the entry's own correction history, which is append-only
+    // and shown in the "corrected" tooltip.
+    audit('timeclock.edit_shift', 'timeEntry', entryId,
+      { clockIn: target.clockIn, clockOut: target.clockOut, breaks: (target.breaks || []).length },
+      { clockIn: edit.clockIn, clockOut: edit.clockOut, breaks: (edit.breaks || []).length, reason: note.trim() });
   };
   // Approve — payroll.manage tier (owner + manager). A distinct, earlier step
   // than Mark Paid: acknowledges the numbers are reviewed and correct, but
@@ -4191,6 +4239,8 @@ const App: React.FC = () => {
               onUnmarkPaid={handleUnmarkPaid}
               onOpenUsers={allow('users.manage') ? () => setView('users') : undefined}
               onCorrectClockOut={handleCorrectClockOut}
+              canEditShifts={allow('payroll.editShifts')}
+              onEditShift={handleEditShift}
               paidBreakReasons={settings.operations.paidBreakReasons}
               paidBreakReasonsUpdatedAt={settings.operations.paidBreakReasonsUpdatedAt}
               staffBonuses={visibleBonuses(staffBonuses, { id: appUser.id, canViewPayroll: allow('payroll.manage') })}

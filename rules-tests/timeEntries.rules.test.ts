@@ -30,6 +30,12 @@ let testEnv: RulesTestEnvironment;
 // check below — a test artifact, not a rules bug.
 let employeeClockIn = 0;
 let employeeCreatedAt = 0;
+// Same reason, for the missed-clock-out fixture: a manager correction spreads
+// the entry in the real app (App.tsx's correctClockOut), so `clockIn` never
+// changes value. Calling Date.now() again at update time would drift by a few
+// ms and now trips the owner-only `clockIn` condition in firestore.rules —
+// a test artifact, not a rules bug.
+let employeeMissedClockIn = 0;
 
 beforeAll(async () => {
   testEnv = await initializeTestEnvironment({
@@ -65,9 +71,9 @@ beforeEach(async () => {
     await setDoc(doc(db, 'user_data', WORKSPACE, 'timeEntries', 'employee-open'),
       { id: 'employee-open', userId: 'employee-uid', userEmail: 'employee@shop.test', clockIn: employeeClockIn, breaks: [], createdAt: employeeCreatedAt });
     // An employee entry with a missed clock-out, for the manager-correction test.
-    const yesterday = Date.now() - 26 * 3600_000;
+    employeeMissedClockIn = Date.now() - 26 * 3600_000;
     await setDoc(doc(db, 'user_data', WORKSPACE, 'timeEntries', 'employee-missed'),
-      { id: 'employee-missed', userId: 'employee-uid', userEmail: 'employee@shop.test', clockIn: yesterday, breaks: [], createdAt: yesterday });
+      { id: 'employee-missed', userId: 'employee-uid', userEmail: 'employee@shop.test', clockIn: employeeMissedClockIn, breaks: [], createdAt: employeeMissedClockIn });
   });
 });
 
@@ -147,7 +153,7 @@ describe('timeEntries — ownership + skew enforcement', () => {
   it('manager correcting an employee\'s missed clock-out is ALLOWED', async () => {
     const db = asManager();
     await assertSucceeds(setDoc(doc(db, 'user_data', WORKSPACE, 'timeEntries', 'employee-missed'),
-      { id: 'employee-missed', userId: 'employee-uid', userEmail: 'employee@shop.test', clockIn: Date.now() - 26 * 3600_000, breaks: [], createdAt: Date.now() - 26 * 3600_000,
+      { id: 'employee-missed', userId: 'employee-uid', userEmail: 'employee@shop.test', clockIn: employeeMissedClockIn, breaks: [], createdAt: employeeMissedClockIn,
         clockOut: Date.now() - 25 * 3600_000, corrections: [{ correctedBy: 'manager-uid', correctedAt: Date.now(), toClockOut: Date.now() - 25 * 3600_000 }] }));
   });
 
@@ -173,6 +179,111 @@ describe('timeEntries — ownership + skew enforcement', () => {
   it('only the owner may delete a timeEntry — manager is DENIED', async () => {
     const db = asManager();
     await assertFails(deleteDoc(doc(db, 'user_data', WORKSPACE, 'timeEntries', 'employee-open')));
+  });
+
+  /**
+   * CLOCK-IN AND BREAKS ARE THE OWNER'S ('payroll.editShifts').
+   *
+   * The rule used to be `allow update: if isManagerUp(ws) || …` with no
+   * condition on WHICH fields changed, so a manager could move anybody's
+   * clock-in or rewrite their breaks directly. These tests are the boundary,
+   * not the UI gate: the pencil not rendering for a manager is a convenience.
+   */
+  describe('owner-only shift editing', () => {
+    const asOwner = () => testEnv.authenticatedContext(WORKSPACE).firestore();
+    const base = () => ({
+      id: 'employee-open', userId: 'employee-uid', userEmail: 'employee@shop.test',
+      clockIn: employeeClockIn, breaks: [], createdAt: employeeCreatedAt,
+    });
+    const lunch = [{ id: 'b1', start: employeeClockIn + 600_000, end: employeeClockIn + 2_400_000, reason: 'lunch' }];
+    const edited = (patch: Record<string, unknown>) => ({ ...base(), ...patch });
+    const correction = (note: string) => [{ correctedBy: WORKSPACE, correctedAt: Date.now(), note, changes: [{ field: 'clockIn' }] }];
+
+    it('OWNER may move a clock-in', async () => {
+      const db = asOwner();
+      await assertSucceeds(setDoc(doc(db, 'user_data', WORKSPACE, 'timeEntries', 'employee-open'),
+        edited({ clockIn: employeeClockIn + 420_000, corrections: correction('kiosk was early') })));
+    });
+
+    it('OWNER may edit another person\'s breaks', async () => {
+      const db = asOwner();
+      await assertSucceeds(setDoc(doc(db, 'user_data', WORKSPACE, 'timeEntries', 'employee-open'),
+        edited({ breaks: lunch, corrections: correction('forgot to punch lunch') })));
+    });
+
+    it('MANAGER may NOT move a clock-in', async () => {
+      const db = asManager();
+      await assertFails(setDoc(doc(db, 'user_data', WORKSPACE, 'timeEntries', 'employee-open'),
+        edited({ clockIn: employeeClockIn + 420_000 })));
+    });
+
+    it('MANAGER may NOT edit another person\'s breaks', async () => {
+      const db = asManager();
+      await assertFails(setDoc(doc(db, 'user_data', WORKSPACE, 'timeEntries', 'employee-open'),
+        edited({ breaks: lunch })));
+    });
+
+    it('MANAGER MAY still correct a clock-out and append a correction — the flow they have today', async () => {
+      const db = asManager();
+      const out = Date.now();
+      await assertSucceeds(setDoc(doc(db, 'user_data', WORKSPACE, 'timeEntries', 'employee-open'),
+        edited({ clockOut: out, corrections: [{ correctedBy: 'manager-uid', correctedAt: out, toClockOut: out }] })));
+    });
+
+    it('MANAGER MAY still punch their OWN breaks (handleStartBreak / handleEndBreak land on this branch)', async () => {
+      // A manager is excluded from isSelfServiceStaffOf, so their own break
+      // punches are checked by the manager branch. Blocking `breaks` outright
+      // would have broken a manager taking a lunch.
+      const now = Date.now();
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        await setDoc(doc(ctx.firestore(), 'user_data', WORKSPACE, 'timeEntries', 'manager-open'),
+          { id: 'manager-open', userId: 'manager-uid', userEmail: 'manager@shop.test', clockIn: now - 3600_000, breaks: [], createdAt: now - 3600_000 });
+      });
+      const db = asManager();
+      await assertSucceeds(setDoc(doc(db, 'user_data', WORKSPACE, 'timeEntries', 'manager-open'),
+        { id: 'manager-open', userId: 'manager-uid', userEmail: 'manager@shop.test', clockIn: now - 3600_000, createdAt: now - 3600_000,
+          breaks: [{ id: 'b1', start: now, reason: 'lunch' }] }));
+    });
+
+    it('STAFF may NOT edit their own PAST shift\'s clock-in', async () => {
+      const db = asEmployee();
+      await assertFails(setDoc(doc(db, 'user_data', WORKSPACE, 'timeEntries', 'employee-open'),
+        edited({ clockIn: employeeClockIn + 420_000 })));
+    });
+
+    it('STAFF may NOT write a shift-edit correction onto their own entry', async () => {
+      const db = asEmployee();
+      await assertFails(setDoc(doc(db, 'user_data', WORKSPACE, 'timeEntries', 'employee-open'),
+        edited({ clockOut: Date.now(), corrections: correction('nice try') })));
+    });
+
+    it('TECHNICIAN may NOT move a clock-in on anybody\'s entry, their own included', async () => {
+      const now = Date.now();
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        await setDoc(doc(ctx.firestore(), 'user_data', WORKSPACE, 'timeEntries', 'tech-open'),
+          { id: 'tech-open', userId: 'tech-uid', userEmail: 'tech@shop.test', clockIn: now - 3600_000, breaks: [], createdAt: now - 3600_000 });
+      });
+      const db = asTech();
+      await assertFails(setDoc(doc(db, 'user_data', WORKSPACE, 'timeEntries', 'tech-open'),
+        { id: 'tech-open', userId: 'tech-uid', userEmail: 'tech@shop.test', clockIn: now - 7200_000, breaks: [], createdAt: now - 3600_000 }));
+    });
+
+    it('KIOSK may NOT move a clock-in or shrink a break', async () => {
+      const now = Date.now();
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        const db = ctx.firestore();
+        await setDoc(doc(db, 'users', 'kiosk-uid'), { id: 'kiosk-uid', email: 'kiosk@shop.test', role: 'kiosk', workspaceId: WORKSPACE, disabled: false });
+        await setDoc(doc(db, 'user_data', WORKSPACE, 'timeEntries', 'kiosk-open'),
+          { id: 'kiosk-open', userId: 'employee-uid', userEmail: 'employee@shop.test', clockIn: now - 3600_000, source: 'kiosk',
+            breaks: [{ id: 'b1', start: now - 1800_000, end: now - 900_000, reason: 'lunch' }], createdAt: now - 3600_000 });
+      });
+      const db = testEnv.authenticatedContext('kiosk-uid').firestore();
+      const asIs = { id: 'kiosk-open', userId: 'employee-uid', userEmail: 'employee@shop.test', source: 'kiosk', createdAt: now - 3600_000 };
+      await assertFails(setDoc(doc(db, 'user_data', WORKSPACE, 'timeEntries', 'kiosk-open'),
+        { ...asIs, clockIn: now - 7200_000, breaks: [{ id: 'b1', start: now - 1800_000, end: now - 900_000, reason: 'lunch' }] }));
+      await assertFails(setDoc(doc(db, 'user_data', WORKSPACE, 'timeEntries', 'kiosk-open'),
+        { ...asIs, clockIn: now - 3600_000, breaks: [] }));
+    });
   });
 
   it('every active member may read all timeEntries (deliberate — see firestore.rules comment)', async () => {
