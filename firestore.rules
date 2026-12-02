@@ -164,6 +164,29 @@ service cloud.firestore {
     // unchanged from a prior manager correction) — clockIn and userId can
     // never change after creation via this path.
     function timeEntrySelfUpdateKeys() { return ['clockOut', 'breaks', 'userEmail']; }
+    /**
+     * WHAT A MANAGER MAY CHANGE ON AN EXISTING TIME ENTRY.
+     *
+     * Everything EXCEPT a clock-in, and except somebody else's breaks. So a
+     * manager keeps every flow they have today:
+     *   • correcting a missed or wrong clock-out on anyone's shift
+     *     (App.tsx's handleCorrectClockOut → clockOut + corrections);
+     *   • punching their OWN clock-out and their own breaks, which go through
+     *     the same self-service handlers everybody uses (handleClockOut /
+     *     handleStartBreak / handleEndBreak) but land on this branch, because
+     *     isSelfServiceStaffOf deliberately excludes manager+.
+     * And nothing more: a clock-in cannot be moved by this path at all (no
+     * flow writes one after creation), and another person's breaks are the
+     * owner's decision.
+     *
+     * CREATE is untouched above — a manager may still create or backdate an
+     * entry for someone, which the correction flow needs.
+     */
+    function managerEntryUpdateOk() {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(['clockIn'])
+          && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['breaks'])
+              || resource.data.userId == request.auth.uid);
+    }
     // +/- 10 minutes of clock skew/network latency allowance — generous
     // enough for a real device, tight enough that a self-service write can't
     // backdate a shift or extend a clock-out to inflate pay.
@@ -532,7 +555,20 @@ service cloud.firestore {
               && request.resource.data.userId != request.auth.uid
               && closeToNow(request.resource.data.clockIn)
               && (!request.resource.data.keys().hasAny(['clockOut']) || request.resource.data.clockOut == null));
-        allow update: if isManagerUp(ws)
+        // UPDATE IS SPLIT BY ROLE, not by field list alone.
+        //
+        // THE HOLE THIS CLOSES: this was `allow update: if isManagerUp(ws) ||
+        // …`, with no condition at all on WHICH fields a manager changed. A
+        // manager could move anybody's clock-in or rewrite their breaks
+        // directly — the two things 'payroll.editShifts' (services/rbac.ts)
+        // deliberately keeps for the owner, since a clock-in or a break is a
+        // punch that DID happen, unlike the clock-out a manager fixes when
+        // somebody forgot to make one. The UI gate alone would have left the
+        // boundary enforced only on the client.
+        //
+        // The owner may change anything on an entry (the shift editor).
+        allow update: if isOwnerOf(ws)
+          || (isManagerUp(ws) && managerEntryUpdateOk())
           || (isSelfServiceStaffOf(ws)
               && resource.data.userId == request.auth.uid
               && request.resource.data.userId == request.auth.uid

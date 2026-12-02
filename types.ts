@@ -957,6 +957,23 @@ export type Permission =
   | 'security.manage'  // configure the auto-lock inactivity timer (owner + manager)
   | 'timeclock.use'   // clock in/out & take breaks (every active staff member)
   | 'payroll.manage'  // view the biweekly pay-period summary (owner + manager)
+  /**
+   * EDIT A SHIFT THAT IS WRONG — clock-in, clock-out and breaks — from the row
+   * where the mistake is noticed. OWNER ONLY, like staffNotes.manage and
+   * expenses.viewAll, and NOT granted to a manager by default.
+   *
+   * Why it is its own permission rather than part of payroll.manage: a manager
+   * fixing a forgotten clock-out is correcting a punch that did not happen. A
+   * clock-in or a break is a punch that DID happen, and moving one rewrites
+   * what somebody is paid in a way nothing else on the floor can. The manager
+   * keeps exactly what they have today (the clock-out fixer under
+   * payroll.manage); this adds the rest, for the owner.
+   *
+   * ENFORCED IN firestore.rules TOO, not only here: changing `clockIn` or
+   * another person's `breaks` on an existing timeEntry requires the owner
+   * role. The UI gate is a convenience; the rule is the boundary.
+   */
+  | 'payroll.editShifts'
   | 'closeout.view'   // end-of-day close-out summary (owner + manager)
   | 'audit.view' | 'backup.export' | 'settings.manage'
   | 'staffNotes.manage' // owner-only internal staff shoutout/notes log
@@ -1515,16 +1532,52 @@ export interface TimeBreak {
   note?: string;          // optional free text — only offered for the 'other' reason
 }
 
-// A manual correction to a shift's clock-out (typically fixing a missed
-// clock-out). Corrections are appended, never overwritten in place, so the
-// original value stays visible alongside who changed it and when.
+/**
+ * ONE FIELD CHANGED BY ONE EDIT, before and after.
+ *
+ * `field` is 'clockIn' | 'clockOut' (times, in `from`/`to`) or 'break' (a
+ * break added, edited or removed, in `fromBreak`/`toBreak`). A break's own id
+ * is carried so two edits to the same break can be followed through the
+ * history rather than read as two unrelated ones.
+ *
+ * Absent `from`/`fromBreak` means there was nothing before (an open shift's
+ * clock-out, a break being added); absent `to`/`toBreak` means there is
+ * nothing after (a break being removed). Firestore drops undefined fields
+ * (services/firestoreDb.ts's clean), so "absent" is what actually lands.
+ */
+export interface TimeEntryFieldChange {
+  field: 'clockIn' | 'clockOut' | 'break';
+  from?: number;          // clockIn/clockOut only — epoch ms before
+  to?: number;            // clockIn/clockOut only — epoch ms after
+  breakId?: string;       // break only
+  change?: 'added' | 'edited' | 'removed';  // break only
+  fromBreak?: TimeBreak;  // break only — absent when it was added
+  toBreak?: TimeBreak;    // break only — absent when it was removed
+}
+
+/**
+ * A manual correction to a shift. Corrections are appended, never overwritten
+ * in place, so the original punch stays visible alongside who changed it and
+ * when.
+ *
+ * TWO SHAPES LIVE HERE, AND BOTH STAY READABLE. Every correction written
+ * before shift editing existed records only a clock-out, in `fromClockOut` /
+ * `toClockOut`. A shift edit records `changes` instead, which can carry a
+ * clock-in, a clock-out and any number of break changes from one save.
+ * `toClockOut` is therefore optional: an edit that moved only the clock-in has
+ * no clock-out to report, and inventing one would put a number in the history
+ * that nobody entered. There is NO MIGRATION — read both through
+ * domain/timeclock.ts's `correctionLines`, which is the one place that knows
+ * about the two shapes.
+ */
 export interface TimeEntryCorrection {
   correctedBy: string;        // owner/manager uid who made the correction
   correctedByEmail?: string;
   correctedAt: number;        // epoch ms
   fromClockOut?: number;      // the value before this correction (undefined = was still open)
-  toClockOut: number;         // the corrected value
+  toClockOut?: number;        // the corrected value — LEGACY SHAPE ONLY (see above)
   note?: string;
+  changes?: TimeEntryFieldChange[];  // the shift-edit shape; every field this save touched
 }
 
 export interface TimeEntry {

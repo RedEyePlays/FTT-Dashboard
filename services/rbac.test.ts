@@ -240,6 +240,20 @@ describe('can()', () => {
     expect(can(undefined, 'staffNotes.manage')).toBe(false);
   });
 
+  it('editing a shift (payroll.editShifts) is OWNER ONLY — a manager keeps the clock-out fixer', () => {
+    // A manager fixing a forgotten clock-out is correcting a punch that did
+    // not happen; a clock-in or a break is a punch that DID. Enforced again
+    // in firestore.rules (isOwnerOf on clockIn/breaks), not only here.
+    expect(can('owner', 'payroll.editShifts')).toBe(true);
+    expect(can('manager', 'payroll.editShifts')).toBe(false);
+    expect(can('employee', 'payroll.editShifts')).toBe(false);
+    expect(can('technician', 'payroll.editShifts')).toBe(false);
+    expect(can('kiosk', 'payroll.editShifts')).toBe(false);
+    expect(can(undefined, 'payroll.editShifts')).toBe(false);
+    // The narrower permission a manager DOES keep is untouched.
+    expect(can('manager', 'payroll.manage')).toBe(true);
+  });
+
   it('expenses.add (enter an expense) is owner + manager only', () => {
     expect(can('owner', 'expenses.add')).toBe(true);
     expect(can('manager', 'expenses.add')).toBe(true);
