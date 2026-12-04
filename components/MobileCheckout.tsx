@@ -315,7 +315,7 @@ export const MobileCheckout: React.FC<Props> = (props) => {
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-4 space-y-1.5 text-sm">
               <div className="flex justify-between"><span className="text-slate-500 dark:text-slate-400">Subtotal</span><span className="text-slate-800 dark:text-slate-100">{money(cx.subtotal)}</span></div>
               <div className="flex justify-between"><span className="text-slate-500 dark:text-slate-400">Discount</span><span className="text-slate-600 dark:text-slate-300">−{money(cx.discountTotal)}</span></div>
-              <div className="flex justify-between"><span className="text-slate-500 dark:text-slate-400">Tax</span><span className="text-slate-600 dark:text-slate-300">{money(cx.tax)}</span></div>
+              <div className="flex justify-between"><span className="text-slate-500 dark:text-slate-400">{cx.taxSummary}</span><span className="text-slate-600 dark:text-slate-300">{money(cx.tax)}</span></div>
               <div className="flex justify-between text-base font-bold border-t border-slate-100 dark:border-slate-800 pt-1.5"><span>Grand Total</span><span>{money(cx.totalPaid)}</span></div>
             </div>
           )}
@@ -484,7 +484,7 @@ export const MobileCheckout: React.FC<Props> = (props) => {
           )}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-4 space-y-1.5 text-sm">
             <div className="flex justify-between"><span className="text-slate-500 dark:text-slate-400">Subtotal</span><span className="text-slate-800 dark:text-slate-100">{money(cx.subtotal)}</span></div>
-            <div className="flex justify-between"><span className="text-slate-500 dark:text-slate-400">Tax</span><span className="text-slate-600 dark:text-slate-300">{money(cx.tax)}</span></div>
+            <div className="flex justify-between"><span className="text-slate-500 dark:text-slate-400">{cx.taxSummary}</span><span className="text-slate-600 dark:text-slate-300">{money(cx.tax)}</span></div>
             {/* Costs, listed for visibility — deliberately BELOW and outside
                 the Total, which stays subtotal + tax. */}
             {cx.platformFee > 0 && (
@@ -562,7 +562,13 @@ export const MobileCheckout: React.FC<Props> = (props) => {
             <input type="number" inputMode="decimal" value={cx.custom.unitPrice} onChange={e => cx.setCustom(c => ({ ...c, unitPrice: e.target.value }))} onFocus={selectOnFocus} placeholder="Unit price" className={input} />
             <input type="number" inputMode="numeric" value={cx.custom.quantity} onChange={e => cx.setCustom(c => ({ ...c, quantity: e.target.value }))} placeholder="Qty" className={input} />
           </div>
-          <label className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300"><input type="checkbox" checked={cx.custom.taxable} onChange={e => cx.setCustom(c => ({ ...c, taxable: e.target.checked }))} className="rounded" /> Taxable</label>
+          {/* Marked when it is doing nothing, exactly as on desktop — one
+              computed state in useCheckout, so the two cannot disagree. */}
+          <label title={cx.taxableControl.reason || undefined}
+            className={`flex items-center gap-2 text-sm ${cx.taxableControl.applies ? 'text-slate-600 dark:text-slate-300' : 'text-slate-400 dark:text-slate-500'}`}>
+            <input type="checkbox" checked={cx.custom.taxable} onChange={e => cx.setCustom(c => ({ ...c, taxable: e.target.checked }))} className="rounded" /> Taxable
+            {!cx.taxableControl.applies && <span className="text-[11px] italic">({cx.taxableControl.suffix})</span>}
+          </label>
           {(cx.custom.category === 'device' || cx.custom.category === 'accessory') && (
             <label className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300"><input type="checkbox" checked={cx.custom.addToInventory} onChange={e => cx.setCustom(c => ({ ...c, addToInventory: e.target.checked }))} className="rounded" /> Add to inventory after sale</label>
           )}

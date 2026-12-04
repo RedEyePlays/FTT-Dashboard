@@ -22,6 +22,7 @@ import { useEscapeKey } from '../hooks/useEscapeKey';
 import { selectOnFocus } from '../hooks/selectOnFocus';
 import { useSubmitGuard } from '../hooks/useSubmitGuard';
 import { AutoInventoryNotice, isPrivateBatch } from '../domain/autoInventory';
+import { effectiveDeviceType, hasPhoneFields, hasCondition, DEVICE_CONDITIONS } from '../domain/deviceSpecs';
 import { isRepairFinished, showsCustomerPayment } from '../domain/repairVisibility';
 import {
   BatchDeviceView, splitBatchDevices, defaultBatchView, splitBatches,
@@ -346,7 +347,27 @@ export const RepairsView: React.FC<Props> = (props) => {
     props.onConsumeInitial?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.initialNewRepair?.id]);
-  const newDevice = (batchId: string): Repair => ({ id: newId(), repairNumber: '', type: 'wholesale', batchId, createdAt: Date.now(), date: today(), issue: '', repairPrice: 0, status: 'received' });
+  /**
+   * A NEW DEVICE TICKET UNDER A BATCH — and the ONE place the add-to-inventory
+   * toggle can be defaulted on.
+   *
+   * It is not `newRetail()`. A retail ticket has no batch, the toggle is gated
+   * on `isNew && privateBatch`, and App.tsx only evaluates auto-inventory for
+   * `type === 'wholesale' && batchId` — so setting the flag in `newRetail()`
+   * would have been a no-op that looked done.
+   *
+   * ON ONLY FOR A PRIVATE BATCH. In a private batch the device is the shop's
+   * own and adding it to inventory is the normal case, which is the point. On
+   * a wholesale client's batch the device belongs to the client, the toggle
+   * never renders, and `decideAutoInventory` would skip it anyway — a flag
+   * set true there would be dormant until somebody flagged the batch private,
+   * and would then act without being asked.
+   */
+  const newDevice = (batchId: string): Repair => ({
+    id: newId(), repairNumber: '', type: 'wholesale', batchId, createdAt: Date.now(), date: today(),
+    issue: '', repairPrice: 0, status: 'received',
+    wantsAutoInventory: isPrivateBatch(props.batches.find(b => b.id === batchId)),
+  });
   const newBatch = (): RepairBatch => ({ id: newId(), batchNumber: '', createdAt: Date.now(), dateReceived: today(), companyName: '', status: 'active', amountPaid: 0 });
 
   // A retail repair customer typed at the counter has exactly the drop-off
@@ -384,7 +405,14 @@ export const RepairsView: React.FC<Props> = (props) => {
     else if (notice?.kind === 'created') window.alert(`Added to inventory as SKU ${notice.sku}.`);
     else if (notice?.kind === 'attached') {
       const was = notice.previousStatus ? `, was: ${notice.previousStatus.replace(/_/g, ' ')}` : '';
-      window.alert(`Already in inventory — SKU ${notice.sku}${was}. Repair attached to existing record.`);
+      // An attach never rewrites the existing device's own record (see
+      // domain/autoInventory.ts's unappliedOnAttach). Saying which details
+      // were left alone is the difference between "kept deliberately" and
+      // "silently swallowed what you just typed".
+      const kept = notice.unapplied?.length
+        ? `\n\nThe existing record was left as it is, so what you entered here was NOT applied to it: ${notice.unapplied.join(', ')}. It is saved on this ticket. Edit the device in Inventory if those should change.`
+        : '';
+      window.alert(`Already in inventory — SKU ${notice.sku}${was}. Repair attached to existing record.${kept}`);
     }
   };
   const saveBatch = async (form: RepairBatch, isNew: boolean, prev?: RepairBatch) => {
@@ -1009,7 +1037,11 @@ const RepairDrawer: React.FC<{
                 </label>
                 {f.wantsAutoInventory && (
                   <div className="mt-3">
-                    <p className="text-xs text-slate-400 mb-2">What this device cost flows into its inventory record so profit reflects the real cost, not just $0.</p>
+                    <p className="text-xs text-slate-400 mb-2">
+                      These go onto the inventory record this ticket creates, so a device that came in through a
+                      repair is the same kind of record as one added directly — what it cost, where it came from
+                      and what shape it is in. All optional: a half-filled record is better than a save you cannot make.
+                    </p>
                     <div className="grid grid-cols-2 gap-3">
                       <Field label="Purchase Cost (optional)"><input type="number" min="0" step="0.01" placeholder="0.00" className={inputCls} value={f.purchaseCost ?? ''} onChange={e => set({ purchaseCost: e.target.value === '' ? undefined : num(e.target.value) })} onFocus={selectOnFocus} /></Field>
                       <Field label="Paid From">
@@ -1018,6 +1050,32 @@ const RepairDrawer: React.FC<{
                           <option value="store">Paid from store cash</option>
                         </select>
                       </Field>
+                      {/* SAME NAMES AND SHAPES AS THE INVENTORY FORM. "Bought
+                          From" is free text here, as it is in the expand form;
+                          the seller-customer link is a counter flow with its
+                          own picker and is not duplicated into repair intake. */}
+                      <Field label="Bought From" className="col-span-2">
+                        <input className={inputCls} aria-label="Bought From" placeholder="Who it came from — a name, a shop, Marketplace…"
+                          value={f.boughtFrom || ''} onChange={e => set({ boughtFrom: e.target.value })} />
+                      </Field>
+                      {/* Per-type, read from domain/deviceSpecs.ts rather than
+                          re-decided here: battery health is a phone-shaped
+                          field, and a laptop has no condition by the owner's
+                          earlier decision. */}
+                      {hasPhoneFields(effectiveDeviceType(f)) && (
+                        <Field label="Battery Health">
+                          <input className={inputCls} aria-label="Battery Health" placeholder="92%" value={f.batteryHealth || ''}
+                            onChange={e => set({ batteryHealth: e.target.value })} />
+                        </Field>
+                      )}
+                      {hasCondition(effectiveDeviceType(f)) && (
+                        <Field label="Condition">
+                          <select className={inputCls} aria-label="Condition" value={f.condition || ''} onChange={e => set({ condition: e.target.value })}>
+                            <option value="">—</option>
+                            {DEVICE_CONDITIONS.map(c => <option key={c} value={c}>{c}</option>)}
+                          </select>
+                        </Field>
+                      )}
                     </div>
                     {!!f.purchaseCost && f.purchasePaidBy === 'store' && (
                       <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-1.5">Saving will log a ${f.purchaseCost.toFixed(2)} cash-out against today's drawer.</p>

@@ -16,7 +16,7 @@ import { LISTING_PLATFORMS } from '../domain/listing';
 import { findDuplicateDevice } from '../domain/autoInventory';
 import {
   effectiveDeviceType, hasPhoneFields, hasLaptopFields, hasBrandModel, hasCondition,
-  requiresItemName, STORAGE_TYPES, strandedFields, screenSizeWarning,
+  requiresItemName, STORAGE_TYPES, strandedFields, screenSizeWarning, DEVICE_CONDITIONS,
 } from '../domain/deviceSpecs';
 import { locationName } from '../domain/locations';
 import { isInTransit, transitLabel } from '../domain/transfers';
@@ -102,7 +102,8 @@ const DEVICE_STATUSES: { value: DeviceStatus; label: string }[] = [
   { value: 'sold', label: 'Sold' },
   { value: 'returned', label: 'Returned' },
 ];
-const CONDITIONS = ['New', 'Like New', 'Excellent', 'Good', 'Fair', 'For Parts'];
+// The one list, beside the rule about which devices have a condition at all.
+const CONDITIONS = DEVICE_CONDITIONS;
 
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const today = () => todayISO();

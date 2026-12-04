@@ -331,7 +331,11 @@ describe('a device sold in-store while the quote was out', () => {
     const inv = [dev({ id: 'a', soldDate: '2026-11-21', deviceStatus: 'sold', salePrice: 480 }), INV[1]];
     const { v } = live([QUOTED], { inventory: inv });
     click(v.button('Rashid'));
-    expect(v.text()).toContain('Sold in-store, not to this buyer');
+    expect(v.text()).toContain('Sold, not through this offer');
+    // With no other offer having pushed it to a till, the counter is the
+    // honest answer — and it is said as a separate note, not asserted by the
+    // state label itself.
+    expect(v.text()).toContain('sold at the counter');
     expect(v.text()).not.toContain('Sold to this buyer');
     v.unmount();
   });
@@ -866,6 +870,140 @@ describe("the owner's copy of the printout", () => {
     expect(written).toContain('FTT-000103');
     expect(written).not.toContain('$');
     restore();
+    v.unmount();
+  });
+});
+
+/* ======================================================================== *
+ * ROUGH EDGES: UNDOING A DECLINE, AND SAYING WHAT THE SCREEN KNOWS
+ * ======================================================================== */
+
+const QUOTED_AB = offer({ lines: [{ itemId: 'a', outcome: 'pending' }, { itemId: 'b', outcome: 'pending' }] });
+
+/** The checkbox for one device's row. */
+const tickBox = (v: ReturnType<typeof mount>, sku: string) =>
+  v.host.querySelector(`input[aria-label="Select ${sku}"]`) as HTMLInputElement | null;
+
+describe('a declined line can be put back', () => {
+  it('THE BUG: a declined row used to have no checkbox at all', () => {
+    const declined = offer({ lines: [{ itemId: 'a', outcome: 'declined', grade: 'B', note: 'small chip' }] });
+    const { v } = live([declined]);
+    click(v.button('Rashid'));
+    // It has one now, and the undo is offered.
+    expect(tickBox(v, 'FTT-000101')).toBeTruthy();
+    expect(v.button('Undo decline')).toBeTruthy();
+    v.unmount();
+  });
+
+  it('undoing it keeps the grade and the buyer note, and makes it sellable again', () => {
+    const declined = offer({ lines: [{ itemId: 'a', outcome: 'declined', grade: 'B', note: 'small chip, bezel' }] });
+    const { v, store } = live([declined]);
+    click(v.button('Rashid'));
+    click(tickBox(v, 'FTT-000101')!);
+    click(v.button('Undo decline'));
+
+    const [l] = store.rows[0].lines;
+    expect(l.outcome).toBe('pending');
+    expect(l.grade).toBe('B');
+    expect(l.note).toBe('small chip, bezel');
+    // Back to a state the sell flow can act on.
+    expect(v.text()).toContain('Quoted');
+    expect(v.text()).not.toContain('Declined');
+    v.unmount();
+  });
+
+  it('A CLOSED OFFER OFFERS NO UNDO — it is history', () => {
+    const closed = offer({ status: 'closed', lines: [{ itemId: 'a', outcome: 'declined' }] });
+    const { v } = live([closed]);
+    click(v.button('Rashid'));
+    expect(v.button('Undo decline')).toBeUndefined();
+    expect(tickBox(v, 'FTT-000101')).toBeNull();
+    v.unmount();
+  });
+
+  it('DECLINING STILL WORKS, and a declined line is not then sold by the sell button', () => {
+    const { v, store } = live([QUOTED_AB]);
+    click(v.button('Rashid'));
+    click(tickBox(v, 'FTT-000101')!);
+    click(v.button('Buyer declined these'));
+    expect(store.rows[0].lines.find(l => l.itemId === 'a')!.outcome).toBe('declined');
+
+    // Tick the declined line and press Sell: a declined device is ordinary
+    // stock that planSellBatch would happily sell, so the screen has to
+    // exclude it — the buyer passed on it.
+    const onSellLines = vi.fn();
+    const { v: v2 } = live([store.rows[0]], { onSellLines });
+    click(v2.button('Rashid'));
+    click(tickBox(v2, 'FTT-000101')!);
+    click(v2.button('Sell these in Quick Sale'));
+    expect(onSellLines).not.toHaveBeenCalled();
+    expect(v2.text()).toContain('Nothing in that selection can be sent to the till');
+    v.unmount(); v2.unmount();
+  });
+
+  it('"Tick all" reaches the declined rows too, so one press undoes the lot', () => {
+    const both = offer({
+      lines: [{ itemId: 'a', outcome: 'declined' }, { itemId: 'b', outcome: 'declined' }],
+    });
+    const { v, store } = live([both]);
+    click(v.button('Rashid'));
+    click(v.button('Tick all'));
+    click(v.button('Undo decline'));
+    expect(store.rows[0].lines.every(l => l.outcome === 'pending')).toBe(true);
+    v.unmount();
+  });
+});
+
+describe('the screen says what it knows and no more', () => {
+  it('names the other buyer when a DIFFERENT OFFER sold the device', () => {
+    const inv = INV.map(i => i.id === 'a' ? { ...i, soldDate: '2026-11-21', deviceStatus: 'sold' as const } : i);
+    const mine = offer({ id: 'o1', buyerName: 'Rashid', lines: [{ itemId: 'a', outcome: 'pending' }] });
+    const theirs = offer({ id: 'o2', buyerName: 'Imran', lines: [{ itemId: 'a', outcome: 'pending', sentToSaleAt: 5000 }] });
+    const { v } = live([mine, theirs], { inventory: inv });
+    click(v.button('Rashid'));
+    expect(v.text()).toContain('Sold, not through this offer');
+    expect(v.text()).toContain('sold through another offer, to Imran');
+    // And it does not claim the counter, which is what the old label did.
+    expect(v.text()).not.toContain('sold at the counter');
+    expect(v.text()).not.toContain('in-store');
+    v.unmount();
+  });
+
+  it('a device sold at the counter still reads as the counter', () => {
+    const inv = INV.map(i => i.id === 'a' ? { ...i, soldDate: '2026-11-21', deviceStatus: 'sold' as const } : i);
+    const { v } = live([QUOTED_AB], { inventory: inv });
+    click(v.button('Rashid'));
+    expect(v.text()).toContain('sold at the counter');
+    v.unmount();
+  });
+
+  it('a device sold THROUGH THIS OFFER reads as the buyer\'s purchase, with no extra note', () => {
+    const inv = INV.map(i => i.id === 'a' ? { ...i, soldDate: '2026-11-21', deviceStatus: 'sold' as const } : i);
+    const sold = offer({ lines: [{ itemId: 'a', outcome: 'pending', sentToSaleAt: 5000 }] });
+    const { v } = live([sold], { inventory: inv });
+    click(v.button('Rashid'));
+    expect(v.text()).toContain('Sold to this buyer');
+    expect(v.text()).not.toContain('not through this offer');
+    expect(v.text()).not.toContain('sold at the counter');
+    v.unmount();
+  });
+
+  it('A TRANSFERRED DEVICE IS DISTINGUISHABLE FROM AN ORDINARY QUOTED ONE', () => {
+    const inv = INV.map(i => i.id === 'a' ? { ...i, inTransferId: 't1' } : i);
+    const { v } = live([QUOTED_AB], { inventory: inv });
+    click(v.button('Rashid'));
+    // Still Quoted — that part was right — with the transit fact said in the
+    // same words the sell step uses.
+    expect(v.text()).toContain('Quoted');
+    expect(v.text()).toContain('in transit between stores');
+    v.unmount();
+  });
+
+  it('an ordinary quoted device says nothing about transit', () => {
+    const { v } = live([QUOTED_AB]);
+    click(v.button('Rashid'));
+    expect(v.text()).toContain('Quoted');
+    expect(v.text()).not.toContain('in transit');
     v.unmount();
   });
 });

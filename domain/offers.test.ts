@@ -108,7 +108,12 @@ describe('whether the buyer took it is derived, not stored', () => {
     // The whole reason the feature exists. It must not read as the buyer's
     // purchase.
     expect(offerLineState(line('a'), dev(SOLD))).toBe('sold-elsewhere');
-    expect(OFFER_LINE_STATE_LABEL['sold-elsewhere']).toMatch(/not to this buyer/);
+    // THE LABEL NO LONGER CLAIMS WHERE IT WENT. "Sold in-store, not to this
+    // buyer" asserted something the state cannot know: the device may have
+    // gone to a different wholesale buyer through a second offer, which the
+    // app supports on purpose. See soldThroughAnotherOffer.
+    expect(OFFER_LINE_STATE_LABEL['sold-elsewhere']).toBe('Sold, not through this offer');
+    expect(OFFER_LINE_STATE_LABEL['sold-elsewhere']).not.toMatch(/in-store/);
   });
 
   it('declined stays declined whatever later happens to the device', () => {

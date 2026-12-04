@@ -1809,6 +1809,22 @@ export interface Repair {
   // (inventoryAutoCreated === true) — never overwrites an existing record's
   // cost basis on a later ticket that merely attaches to it.
   purchaseCost?: number;
+  /**
+   * WHERE THE DEVICE CAME FROM — the same `boughtFrom` the inventory record
+   * carries, asked at intake because this is the only moment anybody knows.
+   *
+   * The created record's `boughtFrom` was a hardcoded empty string, so a
+   * device bought from the public arrived with no source at all and nothing
+   * afterwards could say where it came from. Free text, matching the
+   * expand-form field: the seller-customer link (`boughtFromCustomerId` /
+   * `boughtFromPhone` on InventoryItem) is a counter flow with its own picker
+   * and is deliberately not duplicated here.
+   *
+   * Applied only when THIS ticket auto-CREATES the record, exactly like
+   * `purchaseCost` above — an attach never rewrites an existing device's
+   * source.
+   */
+  boughtFrom?: string;
   // Whether that purchase cost came out of store cash (logs a cash-out entry
   // against the day's drawer at ticket creation, same drawer-effect pattern as
   // domain/dropoffs.ts's dropOffAcceptDrawerEffect) or was paid personally /
@@ -1833,6 +1849,19 @@ export interface Repair {
   imei?: string;
   carrier?: string;
   passcode?: string;
+  /**
+   * PHONE-SHAPED DEVICE ATTRIBUTES, asked at intake when the ticket is adding
+   * the device to inventory, and carried onto the created record so a device
+   * born from a repair is indistinguishable from one added directly.
+   *
+   * Same field names, same shapes and the same per-type rules as
+   * InventoryItem: battery health is for the types `hasPhoneFields` covers,
+   * and condition is not on a laptop by the owner's earlier decision
+   * (domain/deviceSpecs.ts's `hasCondition`) — that rule is read from there,
+   * never restated.
+   */
+  batteryHealth?: string;
+  condition?: string;
 
   // Repair detail
   issue: string;

@@ -39,7 +39,7 @@ import { ResponsiveDialog, EmptyState } from './responsive';
 import { InvSection, INV_SECTIONS } from '../domain/inventoryNav';
 import {
   inTab, tabKind, tabAddsType, tabNeedsTypePicker, effectiveDeviceType,
-  laptopSpecLine, OTHER_DEVICE_TYPES, hasLaptopFields,
+  laptopSpecLine, OTHER_DEVICE_TYPES, hasLaptopFields, DEVICE_CONDITIONS,
 } from '../domain/deviceSpecs';
 import { TransferModal } from './TransferModal';
 import { InTransitPanel } from './InTransitPanel';
@@ -199,7 +199,8 @@ const DateCell: React.FC<{ value?: string; onChange: (v: string) => void; classN
 };
 
 const DEVICE_TYPES: DeviceType[] = ['Phone', 'Tablet', 'Laptop', 'Console', 'Watch', 'Desktop PC', 'Other'];
-const CONDITIONS = ['New', 'Like New', 'Excellent', 'Good', 'Fair', 'For Parts'];
+// The one list, beside the rule about which devices have a condition at all.
+const CONDITIONS = DEVICE_CONDITIONS;
 const STATUS_OPTS: { value: DeviceStatus; label: string }[] = [
   { value: 'pending_purchase', label: 'Pending Purchase' },
   { value: 'pending_repair', label: 'Pending Repair' },

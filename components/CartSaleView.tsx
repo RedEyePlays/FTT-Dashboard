@@ -330,9 +330,22 @@ export const CartSaleView: React.FC<Props> = (props) => {
                     </div>
                     <div><label className={labelCls}>Discount</label>
                       <input type="number" step="0.01" className={inputCls} value={l.discount} onChange={e => updateLine(l.key, { discount: num(e.target.value) })} onFocus={selectOnFocus} /></div>
+                    {/* TAXABLE, AND WHETHER IT IS DOING ANYTHING.
+                        It stays ENABLED and keeps its value either way: a
+                        cashier can legitimately tick lines on a cash sale and
+                        then switch to card, and disabling the box would block
+                        that while hiding it would make a control the owner
+                        needs in a second vanish and reappear as the payment
+                        method changes. So it is marked instead. Nothing about
+                        the stored flag, the default or the totals changes —
+                        see domain/pos.ts's taxableControlState. */}
                     <div className="flex items-end">
-                      <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+                      <label title={cx.taxableControl.reason || undefined}
+                        className={`flex items-center gap-2 text-xs cursor-pointer ${cx.taxableControl.applies ? 'text-slate-600 dark:text-slate-300' : 'text-slate-400 dark:text-slate-500'}`}>
                         <input type="checkbox" checked={l.taxable} onChange={e => updateLine(l.key, { taxable: e.target.checked })} className="rounded" /> Taxable
+                        {!cx.taxableControl.applies && (
+                          <span className="text-[10px] italic">({cx.taxableControl.suffix})</span>
+                        )}
                       </label>
                     </div>
                     {/* WARRANTY, per line. The shop default is pre-filled from
@@ -385,7 +398,10 @@ export const CartSaleView: React.FC<Props> = (props) => {
                     : cashTaxStatus === 'none'
                       ? `Tax (${taxRate}% on the non-cash portion)`
                       : `Tax (${taxRate}%)`)
-                : `Tax${taxApplies ? ` (${taxRate}%)` : ' (none)'}`
+                // "(none)" said the same thing for a cash sale that charges no
+                // tax and for a taxed sale with nothing taxable in it. Two
+                // different situations, two different fixes.
+                : cx.taxSummary
             }
             value={tax}
             muted
@@ -691,8 +707,14 @@ export const CartSaleView: React.FC<Props> = (props) => {
               )}
               <div className="col-span-2"><label className={labelCls}>Notes</label>
                 <input className={inputCls} value={custom.notes} onChange={e => setCustom(c => ({ ...c, notes: e.target.value }))} /></div>
-              <label className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300 cursor-pointer">
+              {/* Same treatment as the per-line box above, from the same
+                  one computed state. */}
+              <label title={cx.taxableControl.reason || undefined}
+                className={`flex items-center gap-2 text-sm cursor-pointer ${cx.taxableControl.applies ? 'text-slate-600 dark:text-slate-300' : 'text-slate-400 dark:text-slate-500'}`}>
                 <input type="checkbox" checked={custom.taxable} onChange={e => setCustom(c => ({ ...c, taxable: e.target.checked }))} className="rounded" /> Taxable
+                {!cx.taxableControl.applies && (
+                  <span className="text-[11px] italic">({cx.taxableControl.suffix})</span>
+                )}
               </label>
               {(custom.category === 'device' || custom.category === 'accessory') && (
                 <label className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300 cursor-pointer">

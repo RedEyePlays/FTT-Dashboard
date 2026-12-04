@@ -586,3 +586,135 @@ describe('useCheckout mixed sale tax', () => {
     h.unmount();
   });
 });
+
+/**
+ * THE TAXABLE FLAGS SURVIVE A PAYMENT-METHOD SWITCH.
+ *
+ * The change that prompted these is presentation only — the Taxable control is
+ * marked as inert on an untaxed sale rather than being disabled or hidden,
+ * precisely so the flags stay settable and stay set. These pin the behaviour
+ * that marking must not have altered: the same cart produces the same totals,
+ * and tax lands on exactly the lines that were ticked whenever the sale is
+ * switched to a method that charges it.
+ */
+describe('useCheckout taxable flags across a payment-method switch', () => {
+  const accessory: InventoryItem = {
+    id: 'acc-1', kind: 'accessory', sku: 'FTT-A001', date: '2026-01-01', item: 'Case',
+    imei: '', boughtFrom: '', purchaseCost: 4, repairCost: 0, quantity: 10,
+    soldDate: '', soldTo: '', salePrice: 0, notes: '',
+  } as InventoryItem;
+
+  /** Two lines at $100 each, cash sale with the shop's defaults. */
+  const setup = () => {
+    const onComplete = vi.fn();
+    const h = mount({ inventory: [device, accessory], onComplete });
+    act(() => { h.cx.addDevice(device); });
+    act(() => { h.cx.addDevice(accessory); });
+    act(() => { h.cx.updateLine(h.cx.cart[0].key, { unitPrice: 100 }); });
+    act(() => { h.cx.updateLine(h.cx.cart[1].key, { unitPrice: 100 }); });
+    return { onComplete, h };
+  };
+
+  it('A CASH SALE CHARGES NOTHING, whatever the lines say', () => {
+    const { h } = setup();
+    expect(h.cx.paymentMethod).toBe('cash');
+    expect(h.cx.cashTaxStatus).toBe('none');
+    // Both lines taxable by default — and still $0 tax. This is the whole
+    // confusion: a ticked box on every line, and no tax.
+    expect(h.cx.cart.every(l => l.taxable)).toBe(true);
+    expect(h.cx.taxableBase).toBe(200);
+    expect(h.cx.taxApplies).toBe(false);
+    expect(h.cx.tax).toBe(0);
+    expect(h.cx.totalPaid).toBe(200);
+    // Which the control now says out loud.
+    expect(h.cx.taxableControl.applies).toBe(false);
+    expect(h.cx.taxSummary).toContain('no tax on this cash sale');
+    h.unmount();
+  });
+
+  it('UNTICKING ONE LINE ON A CASH SALE, THEN SWITCHING TO CARD, taxes exactly the other', () => {
+    const { h } = setup();
+    act(() => { h.cx.updateLine(h.cx.cart[1].key, { taxable: false }); });
+    // Still nothing while it is a cash sale.
+    expect(h.cx.tax).toBe(0);
+    act(() => { h.cx.setPaymentMethod('card'); });
+    // The flags set on the cash sale took effect: $100 taxed, not $200.
+    expect(h.cx.cart.map(l => l.taxable)).toEqual([true, false]);
+    expect(h.cx.taxableBase).toBe(100);
+    expect(h.cx.tax).toBeCloseTo(13, 10);
+    expect(h.cx.taxableControl.applies).toBe(true);
+    expect(h.cx.taxSummary).toBe('Tax (13%)');
+    h.unmount();
+  });
+
+  it('CARD → CASH → CARD leaves the flags exactly as they were', () => {
+    const { h } = setup();
+    act(() => { h.cx.setPaymentMethod('card'); });
+    act(() => { h.cx.updateLine(h.cx.cart[0].key, { taxable: false }); });
+    const before = h.cx.cart.map(l => l.taxable);
+    act(() => { h.cx.setPaymentMethod('cash'); });
+    expect(h.cx.cart.map(l => l.taxable)).toEqual(before);
+    expect(h.cx.tax).toBe(0);
+    act(() => { h.cx.setPaymentMethod('card'); });
+    expect(h.cx.cart.map(l => l.taxable)).toEqual(before);
+    expect(h.cx.taxableBase).toBe(100);
+    expect(h.cx.tax).toBeCloseTo(13, 10);
+    h.unmount();
+  });
+
+  it('a cash sale stores the lines\' taxable flags UNCHANGED on the completed sale', async () => {
+    const { onComplete, h } = setup();
+    act(() => { h.cx.updateLine(h.cx.cart[1].key, { taxable: false }); });
+    await act(async () => { await h.cx.handleCheckout(); });
+    expect(onComplete).toHaveBeenCalledTimes(1);
+    const { transaction, soldRows } = onComplete.mock.calls[0][0];
+    /**
+     * `taxable` IS A CART-ONLY FLAG — nothing persists it on the sale, and
+     * nothing in this change starts to. What the sale records is its EFFECT:
+     * the transaction's `tax` and each sold row's `taxCollected` share. Both
+     * are zero here, exactly as before, which is the whole point: the figures
+     * were always right and only the screen was misleading.
+     */
+    expect(transaction.tax).toBe(0);
+    expect(transaction.subtotal).toBe(200);
+    expect(transaction.totalPaid).toBe(200);
+    expect(soldRows.map((r: any) => r.taxCollected)).toEqual([0, 0]);
+    expect('taxable' in transaction.lines[0]).toBe(false);
+    h.unmount();
+  });
+
+  it('on a MIXED sale the control agrees with the explainer: the flags matter', () => {
+    const { h } = setup();
+    act(() => { h.cx.setPaymentMethod('mixed'); });
+    act(() => { h.cx.setCashAmount('100'); });
+    expect(h.cx.taxableControl.applies).toBe(true);
+    // Cash is a tax-free payment toward the goods; the remaining $100 is taxed.
+    expect(h.cx.derivedMixedTax).toBeCloseTo(13, 10);
+    // Untick a line and the base — and so the tax — moves with it.
+    act(() => { h.cx.updateLine(h.cx.cart[1].key, { taxable: false }); });
+    expect(h.cx.taxableBase).toBe(100);
+    expect(h.cx.derivedMixedTax).toBe(0); // $100 cash covers the whole $100 base
+    h.unmount();
+  });
+
+  it('a typed Tax Collected on a mixed sale makes the flags inert, and says so', () => {
+    const { h } = setup();
+    act(() => { h.cx.setPaymentMethod('mixed'); });
+    act(() => { h.cx.setTaxCollected('7'); });
+    expect(h.cx.mixedTaxOverride).toBe(true);
+    expect(h.cx.tax).toBe(7);
+    expect(h.cx.taxableControl.applies).toBe(false);
+    expect(h.cx.taxableControl.suffix).toContain('typed in');
+    h.unmount();
+  });
+
+  it('on a card sale with nothing taxable, the summary blames the cart, not the method', () => {
+    const { h } = setup();
+    act(() => { h.cx.setPaymentMethod('card'); });
+    act(() => { h.cx.updateLine(h.cx.cart[0].key, { taxable: false }); });
+    act(() => { h.cx.updateLine(h.cx.cart[1].key, { taxable: false }); });
+    expect(h.cx.tax).toBe(0);
+    expect(h.cx.taxSummary).toBe('Tax (none — nothing in the cart is taxable)');
+    h.unmount();
+  });
+});
