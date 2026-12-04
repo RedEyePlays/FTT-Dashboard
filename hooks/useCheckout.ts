@@ -5,7 +5,7 @@ import { newId } from '../domain/ids';
 import { commitmentExcept, commitmentWarning, committedCounts } from '../domain/offers';
 import { kindOf, getDeviceDisplayName } from '../domain/inventory';
 import { sameIdentifier, matchesRepairIdentifier } from '../domain/identifierSearch';
-import { isZeroPricedDevice as isZeroPricedLine, cartHasZeroPricedDevice, searchCheckoutInventory, salesBalanceOwing, mixedPaymentMismatch as computeMixedPaymentMismatch, taxAppliesForSale, costShareForLine, mixedSaleTax } from '../domain/pos';
+import { isZeroPricedDevice as isZeroPricedLine, cartHasZeroPricedDevice, searchCheckoutInventory, salesBalanceOwing, mixedPaymentMismatch as computeMixedPaymentMismatch, taxAppliesForSale, costShareForLine, mixedSaleTax, taxableControlState, taxSummaryLabel } from '../domain/pos';
 import { hasListedElsewhere } from '../domain/listing';
 import { RepairSalePrefill, repairSalePrefill, isRepairOpen, matchesRepair, openRepairFor } from '../domain/repairs';
 import { printSalesReceipt, PAYMENT_METHOD_LABEL } from '../services/salesReceipt';
@@ -481,6 +481,14 @@ export function useCheckout({ inventory, customers = [], repairs = [], initialCu
   // sale", which is what it used to mean and is almost never what the
   // shop intends.
   const mixedTaxOverride = taxCollected.trim() !== '';
+  /**
+   * Whether the per-line Taxable boxes are doing anything on THIS sale, and
+   * why not when they are not (domain/pos.ts). Computed once here so the cart
+   * line, the custom-item form and the mobile checkout cannot disagree about
+   * it — and recomputed as the payment method changes under the user, which
+   * at the counter it routinely does.
+   */
+  const taxableControl = taxableControlState({ paymentMethod, cashTaxStatus, etransferTaxStatus, mixedTaxOverride });
   const derivedMixedTax = mixedSaleTax({
     taxableBase, cashAmount: parseFloat(cashAmount) || 0, taxRate, cashTaxed: cashTaxStatus !== 'none',
   });
@@ -1116,7 +1124,13 @@ export function useCheckout({ inventory, customers = [], repairs = [], initialCu
     paymentMethod, setPaymentMethod, cashTaxStatus, setCashTaxStatus, etransferTaxStatus, setEtransferTaxStatus, paymentNotes, setPaymentNotes,
     cashAmount, setCashAmount, cardAmount, setCardAmount, etransferAmount, setEtransferAmount, taxCollected, setTaxCollected,
     deposit, setDeposit, depositAmount, balanceOwing, isLayaway, effectiveName,
-    mixedPaymentTotal, mixedPaymentMismatch, derivedMixedTax, mixedTaxOverride,
+    mixedPaymentTotal, mixedPaymentMismatch, derivedMixedTax, mixedTaxOverride, taxableControl,
+    /**
+     * WHY THE TAX LINE READS WHAT IT READS — "no tax on this cash sale" is a
+     * different fact from "nothing in the cart is taxable", and both used to
+     * print the same bare "(none)". Shared by both checkouts.
+     */
+    taxSummary: taxSummaryLabel({ paymentMethod, cashTaxStatus, etransferTaxStatus, taxRate, taxableBase }),
     restoreNotice, setRestoreNotice,
     scan, setScan, scanMsg, setScanMsg, scanRef, lastTx, showTx, setShowTx, labelItem, setLabelItem,
     emptyCustom, showCustom, setShowCustom, custom, setCustom,

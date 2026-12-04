@@ -11,7 +11,9 @@ import {
   OFFER_ACCESSORY_NOTE, commitmentExcept, commitmentWarning, committedCounts, newOffer, splitOfferable,
   offerAnnotations, offerCounts, offerItemsIn, offerLineViews, offerProgress, offerTotals,
   ownerSheetRows, patchLine, removeLine, sheetIsStale,
+  canSelectLine, canUndoDecline, undoDeclineLines, soldThroughAnotherOffer,
 } from '../domain/offers';
+import { batchFlagOf, BATCH_FLAG_NOTE } from '../domain/batchSelection';
 import {
   OFFER_SHEET_EXCLUDED_NOTE, offerSheetCsv, offerSheetFileNameFor, offerSheetRows,
 } from '../domain/offerSheet';
@@ -243,7 +245,11 @@ export const OffersView: React.FC<Props> = ({
    */
   const sellTicked = () => {
     if (!offer) return;
-    const items = views.filter(v => ticked.has(v.line.itemId) && !!v.item).map(v => v.item!);
+    // INTERSECTED WITH `tickable`. Declined lines carry a checkbox now so
+    // they can be put back, and a declined device is ordinary stock that
+    // planSellBatch would happily sell — the buyer passed on it, so this
+    // screen must not be the place that sells it.
+    const items = tickable.filter(v => ticked.has(v.line.itemId) && !!v.item).map(v => v.item!);
     const plan = planSellBatch(items);
     if (plan.sellable.length === 0) {
       setSellNote('Nothing in that selection can be sent to the till.');
@@ -261,7 +267,19 @@ export const OffersView: React.FC<Props> = ({
     setTicked(new Set());
   };
 
+  const offerClosed = offer?.status === 'closed';
+  /** Lines the sell and decline buttons act on. Unchanged. */
   const tickable = views.filter(v => v.state === 'pending' || v.state === 'at-till');
+  /** Declined lines that can still be put back — see canUndoDecline. */
+  const undoable = views.filter(v => canUndoDecline(v.state, !!offerClosed));
+  /** Everything that may carry a checkbox at all. */
+  const selectable = views.filter(v => canSelectLine(v.state, !!offerClosed));
+  /**
+   * WHO ELSE SOLD IT. Answers what the `sold-elsewhere` label deliberately no
+   * longer asserts: a device may have gone to a different wholesale buyer
+   * through a second offer, not over the counter.
+   */
+  const soldByOther = (itemId: string) => soldThroughAnotherOffer(offers, itemId, offer?.id);
 
   /* ======================================================================= *
    * THE LIST
@@ -479,7 +497,7 @@ export const OffersView: React.FC<Props> = ({
       {/* MARKING WHAT SOLD. The tick is a selection, not an assertion: the
           button hands these to Quick Sale and the ordinary checkout records
           the money. Nothing here writes a sale. */}
-      {tickable.length > 0 && (
+      {(tickable.length > 0 || undoable.length > 0) && (
         <div className="flex items-center gap-2 flex-wrap bg-indigo-50 dark:bg-indigo-900/20 border border-indigo-200 dark:border-indigo-800 rounded-lg px-3 py-2">
           <span className="text-sm text-indigo-700 dark:text-indigo-300">
             {ticked.size > 0 ? `${ticked.size} ticked` : 'Tick what the buyer took'}
@@ -490,15 +508,32 @@ export const OffersView: React.FC<Props> = ({
           </button>
           <button onClick={() => {
             let next = offer;
-            ticked.forEach(id => { next = patchLine(next, id, { outcome: 'declined' }, Date.now()); });
+            // Only lines that are actually awaiting an answer, for the same
+            // reason sellTicked intersects: a declined line is already declined.
+            tickable.filter(v => ticked.has(v.line.itemId))
+              .forEach(v => { next = patchLine(next, v.line.itemId, { outcome: 'declined' }, Date.now()); });
             save(next);
             setTicked(new Set());
-          }} disabled={ticked.size === 0}
+          }} disabled={tickable.every(v => !ticked.has(v.line.itemId))}
             title="The buyer passed on these. They are ordinary stock — they always were — and can be offered again."
             className="text-sm px-2 py-1 rounded-md bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 disabled:opacity-40">
             Buyer declined these
           </button>
-          <button onClick={() => setTicked(new Set(tickable.map(v => v.line.itemId)))}
+          {/* PUTTING A DECLINE BACK. A declined line used to lose its
+              checkbox outright, so a mis-click stuck and the only escape was
+              removing the row and re-adding the device — which threw away the
+              grade and the buyer note typed against it. Both survive this. */}
+          {undoable.length > 0 && (
+            <button onClick={() => {
+              save(undoDeclineLines(offer, [...ticked], Date.now()));
+              setTicked(new Set());
+            }} disabled={undoable.every(v => !ticked.has(v.line.itemId))}
+              title="Put these back to awaiting the buyer's answer. The grade and the note you typed are kept."
+              className="text-sm px-2 py-1 rounded-md bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 disabled:opacity-40">
+              Undo decline
+            </button>
+          )}
+          <button onClick={() => setTicked(new Set(selectable.map(v => v.line.itemId)))}
             className="text-sm px-2 py-1 rounded-md text-slate-500 hover:text-slate-700">Tick all</button>
           {ticked.size > 0 && (
             <button onClick={() => setTicked(new Set())} className="text-sm px-2 py-1 rounded-md text-slate-500 hover:text-slate-700">Clear</button>
@@ -539,7 +574,11 @@ export const OffersView: React.FC<Props> = ({
                 {views.map(v => {
                   const cost = (v.item?.purchaseCost || 0) + (v.item?.repairCost || 0);
                   const target = v.item?.targetSalePrice || 0;
-                  const canTick = v.state === 'pending' || v.state === 'at-till';
+                  // A declined line is selectable too (while the offer is
+                  // open), which is what makes an undo possible at all.
+                  const canTick = canSelectLine(v.state, !!offerClosed);
+                  const flag = v.item ? batchFlagOf(v.item) : null;
+                  const otherBuyers = soldByOther(v.line.itemId);
                   return (
                     <tr key={v.line.itemId} className="border-t border-slate-100 dark:border-slate-800">
                       <td className="px-2 py-1.5">
@@ -564,6 +603,31 @@ export const OffersView: React.FC<Props> = ({
                         {elsewhere(v.line.itemId) && (
                           <span className="block text-[11px] text-amber-700 dark:text-amber-400 mt-0.5">
                             also {commitmentWarning(elsewhere(v.line.itemId)!)}
+                          </span>
+                        )}
+                        {/* SOLD, AND NOW BY WHOM. The state says only that
+                            this offer did not sell it; this says whether a
+                            different offer did. Silence on a sold line means
+                            no other offer pushed it to a till — the counter. */}
+                        {v.state === 'sold-elsewhere' && (
+                          <span className="block text-[11px] text-amber-700 dark:text-amber-400 mt-0.5">
+                            {otherBuyers.length === 0
+                              ? 'no other offer sent it to a till — sold at the counter'
+                              : otherBuyers.length === 1
+                                ? `sold through another offer, to ${otherBuyers[0]}`
+                                : `sold through another offer (${otherBuyers.join(', ')})`}
+                          </span>
+                        )}
+                        {/* A QUOTED DEVICE THAT HAS LEFT THE BUILDING. The
+                            offer screen knew nothing about transfers, so a
+                            device sent to the other store mid-quote still read
+                            as a plain "Quoted". The sell step already catches
+                            it (domain/sellBatch.ts's planSellBatch flags it as
+                            worth a look), so this is the same fact said
+                            earlier, in the same words. */}
+                        {flag === 'in-transit' && (
+                          <span className="block text-[11px] text-sky-700 dark:text-sky-400 mt-0.5">
+                            {BATCH_FLAG_NOTE['in-transit']}
                           </span>
                         )}
                       </td>

@@ -66,9 +66,16 @@ export type OfferLineState =
   /** The buyer passed. The device is ordinary stock and always was. */
   | 'declined'
   /**
-   * Sold, but NOT through this offer — somebody sold it over the counter while
-   * the quote was out. The whole reason the feature exists, so it gets its own
-   * state rather than being quietly counted as the buyer's purchase.
+   * Sold, but NOT through this offer — it went while the quote was out. The
+   * whole reason the feature exists, so it gets its own state rather than
+   * being quietly counted as the buyer's purchase.
+   *
+   * WHERE it went is not knowable from this line. `sentToSaleAt` being unset
+   * says only that THIS offer did not push it to the till; it may have gone
+   * over the counter, or to a different wholesale buyer through a second
+   * offer, which the app explicitly supports (a device can sit on two open
+   * offers at once). See `soldThroughAnotherOffer`, which answers that when
+   * the whole offer list is in hand.
    */
   | 'sold-elsewhere'
   /** The device has since been deleted from inventory. */
@@ -79,7 +86,16 @@ export const OFFER_LINE_STATE_LABEL: Record<OfferLineState, string> = {
   'at-till': 'At the till',
   sold: 'Sold to this buyer',
   declined: 'Declined',
-  'sold-elsewhere': 'Sold in-store, not to this buyer',
+  /**
+   * NOT "Sold in-store". That asserted something the state does not know: all
+   * `sentToSaleAt` being unset tells you is that THIS offer did not push the
+   * device to the till. It may well have gone to another wholesale buyer
+   * through a second offer — a case the app supports on purpose, and one the
+   * Quick Sale warning already names the buyers for. The label now says only
+   * what is true; `soldThroughAnotherOffer` distinguishes the two cases where
+   * the offer list is available to ask.
+   */
+  'sold-elsewhere': 'Sold, not through this offer',
   gone: 'No longer in inventory',
 };
 
@@ -289,6 +305,86 @@ export const commitmentWarning = (c: Commitment): string =>
   c.count === 1
     ? `out on an open offer to ${c.buyers[0]}`
     : `out on ${c.count} open offers (${c.buyers.join(', ')})`;
+
+/**
+ * WHO ELSE PUSHED THIS DEVICE TO A TILL — the buyers of any OTHER offer whose
+ * line for it carries `sentToSaleAt`.
+ *
+ * This is what tells "sold over the counter" apart from "sold to a different
+ * wholesale buyer", which the `sold-elsewhere` label used to assert without
+ * knowing. Closed offers are included deliberately: an offer that sold the
+ * device and was then closed is precisely the case worth naming.
+ *
+ * Empty means nothing else claims to have sold it, which on a sold device
+ * means the counter — but it is left to the caller to say that, in words that
+ * do not over-claim.
+ */
+export const soldThroughAnotherOffer = (
+  offers: Offer[],
+  itemId: string,
+  exceptOfferId?: string,
+): string[] => {
+  const out: string[] = [];
+  for (const offer of offers) {
+    if (offer.id === exceptOfferId) continue;
+    const line = offer.lines.find(l => l.itemId === itemId);
+    if (line?.sentToSaleAt) out.push(offer.buyerName || 'an unnamed buyer');
+  }
+  return out;
+};
+
+/* ======================================================================== *
+ * UNDOING A DECLINE
+ * ======================================================================== */
+
+/**
+ * CAN THIS LINE BE SELECTED FOR AN ACTION AT ALL?
+ *
+ * It used to be exactly 'pending' or 'at-till', which is right for selling
+ * and declining and is why a DECLINED line lost its checkbox and could never
+ * be put back. A mis-click stuck, and the only escape was removing the row and
+ * re-adding the device — which threw away the grade and the buyer note typed
+ * against it.
+ */
+export const canSelectLine = (state: OfferLineState, offerClosed: boolean): boolean =>
+  state === 'pending' || state === 'at-till' || canUndoDecline(state, offerClosed);
+
+/**
+ * WHEN A DECLINE MAY BE TAKEN BACK: while the offer is still open, freely.
+ *
+ * A decline is the buyer's answer and stays true whatever later happens to the
+ * device — that is why it is checked first in `offerLineState` and that does
+ * not change. But a mis-click is not a buyer's answer, and while the offer is
+ * open the owner is still taking the answers down. Once the offer is CLOSED it
+ * is history, and history is not edited here: the same line the rest of this
+ * app draws, where a signed-off pay period and a paid shift are frozen.
+ *
+ * No separate confirmation. The action is already explicit — tick the line,
+ * press the button — and it is reversible in both directions, so a confirm
+ * would be friction on a correction rather than a guard against a loss.
+ */
+export const canUndoDecline = (state: OfferLineState, offerClosed: boolean): boolean =>
+  state === 'declined' && !offerClosed;
+
+/**
+ * Put declined lines back to 'pending', KEEPING their grade and buyer note —
+ * which is the whole point, since remove-and-re-add is what loses them.
+ *
+ * The closed-offer rule is enforced HERE as well as in the button's
+ * visibility, so a stale screen cannot write through it.
+ */
+export const undoDeclineLines = (offer: Offer, itemIds: Iterable<string>, now: number): Offer => {
+  if (offer.status === 'closed') return offer;
+  const ids = new Set(itemIds);
+  if (ids.size === 0) return offer;
+  let touched = false;
+  const lines = offer.lines.map(l => {
+    if (!ids.has(l.itemId) || l.outcome !== 'declined') return l;
+    touched = true;
+    return { ...l, outcome: 'pending' as const };
+  });
+  return touched ? { ...offer, lines, updatedAt: now } : offer;
+};
 
 /* ======================================================================== *
  * THE OWNER'S FIGURES — SCREEN ONLY, NEVER THE SHEET

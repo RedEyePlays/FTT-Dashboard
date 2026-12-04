@@ -2,8 +2,9 @@ import { describe, it, expect } from 'vitest';
 import {
   normalizeSerial, luhnValid, normalizeIdentifier, identifierOf,
   findAutoInventoryMatch, decideAutoInventory, findDuplicateDevice, autoInventoryPurchaseDrawerEffect, isPrivateBatch,
+  autoInventoryCandidate, unappliedOnAttach,
 } from './autoInventory';
-import { InventoryItem } from '../types';
+import { InventoryItem, Repair } from '../types';
 
 // A real Luhn-valid 15-digit IMEI (well-known test IMEI) and a couple of
 // deliberately-broken variants for the negative cases.
@@ -246,5 +247,106 @@ describe('findDuplicateDevice', () => {
   it('ignores accessories — only serialized devices have an identity to collide', () => {
     const acc: InventoryItem = { ...dev('x', '353915098765432'), kind: 'accessory' };
     expect(findDuplicateDevice('353915098765432', [acc])).toBeUndefined();
+  });
+});
+
+/* ======================================================================== *
+ * THE DEVICE A TICKET CREATES — ASSERTED ON THE DEVICE, NOT THE FORM
+ * ======================================================================== */
+
+/**
+ * `boughtFrom` is the field this exists for. It was a hardcoded `''` in the
+ * save handler, so a device bought from the public arrived with no source at
+ * all — and adding the box to the intake form would have looked like the whole
+ * job while changing nothing on the record.
+ */
+describe('autoInventoryCandidate', () => {
+  const ticket = (p: Partial<Repair> = {}): Repair => ({
+    id: 'r1', repairNumber: 'RPR-000123', type: 'wholesale', batchId: 'b1',
+    createdAt: 1, date: '2026-12-01', issue: '', repairPrice: 0, status: 'received',
+    deviceType: 'Phone', brand: 'Apple', model: 'iPhone 14',
+    imei: VALID_IMEI, wantsAutoInventory: true, ...p,
+  });
+  const ctx = { id: 'new-1', sku: 'FTT-000501', normalized: VALID_IMEI, todayISO: '2026-12-04' };
+
+  it('carries every intake field onto the created record', () => {
+    const item = autoInventoryCandidate(ticket({
+      boughtFrom: 'Marketplace — Dev K', purchaseCost: 180.5,
+      storage: '256GB', color: 'Midnight', batteryHealth: '92%', condition: 'Good',
+    }), ctx);
+    expect(item.boughtFrom).toBe('Marketplace — Dev K');
+    expect(item.purchaseCost).toBe(180.5);
+    expect(item.batteryHealth).toBe('92%');
+    expect(item.condition).toBe('Good');
+    // The two that already worked, so the fix did not disturb them.
+    expect(item.storage).toBe('256GB');
+    expect(item.color).toBe('Midnight');
+  });
+
+  it('is born pending_repair, auto-created and linked back to its ticket', () => {
+    const item = autoInventoryCandidate(ticket(), ctx);
+    expect(item.deviceStatus).toBe('pending_repair');
+    expect(item.autoCreated).toBe(true);
+    expect(item.sourceTicketId).toBe('r1');
+    expect(item.batchId).toBe('b1');
+    expect(item.sku).toBe('FTT-000501');
+    expect(item.imeiNormalized).toBe(VALID_IMEI);
+    expect(item.kind).toBe('device');
+  });
+
+  it('records no sale and no repair cost — those are not intake facts', () => {
+    const item = autoInventoryCandidate(ticket({ repairPrice: 120 }), ctx);
+    expect(item.repairCost).toBe(0);
+    expect(item.salePrice).toBe(0);
+    expect(item.soldDate).toBe('');
+    expect(item.soldTo).toBe('');
+    // AND NO TARGET SALE PRICE. Deliberate: at intake the repair has not
+    // happened, so any number here is a guess that then reads as a decision.
+    expect(item.targetSalePrice).toBeUndefined();
+  });
+
+  it('a blank intake leaves the fields blank rather than inventing them', () => {
+    const item = autoInventoryCandidate(ticket(), ctx);
+    expect(item.boughtFrom).toBe('');
+    expect(item.purchaseCost).toBe(0);
+    expect(item.batteryHealth).toBeUndefined();
+    expect(item.condition).toBeUndefined();
+  });
+
+  it('names the device from brand + model, falling back the way the grid displays it', () => {
+    expect(autoInventoryCandidate(ticket(), ctx).item).toBe('Apple iPhone 14');
+    expect(autoInventoryCandidate(ticket({ brand: '', model: 'Pixel 8' }), ctx).item).toBe('Pixel 8');
+    expect(autoInventoryCandidate(ticket({ brand: '', model: '' }), ctx).item).toBe('Phone');
+    expect(autoInventoryCandidate(ticket({ brand: '', model: '', deviceType: undefined }), ctx).item).toBe('Device');
+  });
+
+  it('dates the record by the ticket, falling back to today', () => {
+    expect(autoInventoryCandidate(ticket(), ctx).date).toBe('2026-12-01');
+    expect(autoInventoryCandidate(ticket({ date: '' }), ctx).date).toBe('2026-12-04');
+  });
+});
+
+describe('an attach leaves the existing device alone, and says which details it did not apply', () => {
+  const ticket = (p: Partial<Repair> = {}): Repair => ({
+    id: 'r1', repairNumber: '', type: 'wholesale', batchId: 'b1', createdAt: 1,
+    date: '2026-12-01', issue: '', repairPrice: 0, status: 'received', ...p,
+  });
+
+  it('lists exactly the intake fields that carry a value', () => {
+    expect(unappliedOnAttach(ticket())).toEqual([]);
+    expect(unappliedOnAttach(ticket({ boughtFrom: 'Dev K' }))).toEqual(['Bought From']);
+    expect(unappliedOnAttach(ticket({
+      purchaseCost: 180, boughtFrom: 'Dev K', batteryHealth: '92%', condition: 'Good',
+    }))).toEqual(['Purchase Cost', 'Bought From', 'Battery Health', 'Condition']);
+  });
+
+  it('whitespace is not a value, and zero cost is not a value', () => {
+    expect(unappliedOnAttach(ticket({ boughtFrom: '   ', batteryHealth: ' ', condition: '' }))).toEqual([]);
+    expect(unappliedOnAttach(ticket({ purchaseCost: 0 }))).toEqual([]);
+  });
+
+  it('the labels are the intake form\'s own, so the message names the boxes filled in', () => {
+    // Not field keys: "boughtFrom" means nothing to the person reading it.
+    expect(unappliedOnAttach(ticket({ boughtFrom: 'x' }))[0]).toBe('Bought From');
   });
 });

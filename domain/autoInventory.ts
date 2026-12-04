@@ -186,6 +186,73 @@ export function autoInventoryPurchaseDrawerEffect(
   return { kind: 'cashOut', amount };
 }
 
+/**
+ * THE INVENTORY RECORD A TICKET CREATES, built from the ticket.
+ *
+ * EXTRACTED SO IT CAN BE ASSERTED. It was an object literal inside App.tsx's
+ * save handler, where `boughtFrom` sat as a hardcoded `''` — a field that
+ * looked wired and was not, which is the half of this job that looks finished
+ * by itself. A pure builder is the only way a test can say "the device the
+ * ticket creates carries what the owner typed" rather than "the form has a box
+ * in it".
+ *
+ * Field names and shapes are the inventory grid's own, so a device born from
+ * a repair is indistinguishable from one added directly. The per-type rules
+ * are NOT re-imposed here: the form decides which boxes to offer
+ * (domain/deviceSpecs.ts's `hasPhoneFields` / `hasCondition`), and whatever
+ * it collected is carried. A laptop never has a condition to carry because it
+ * is never asked for one.
+ */
+export function autoInventoryCandidate(
+  r: Repair,
+  ctx: { id: string; sku: string; normalized: string; todayISO: string },
+): InventoryItem {
+  return {
+    id: ctx.id, kind: 'device', sku: ctx.sku, date: r.date || ctx.todayISO,
+    item: [r.brand, r.model].filter(Boolean).join(' ') || r.model || r.deviceType || 'Device',
+    imei: r.imei || '',
+    // WAS A HARDCODED EMPTY STRING. Every device that came in through a repair
+    // arrived with no source at all, and nothing afterwards could say where it
+    // came from.
+    boughtFrom: r.boughtFrom || '',
+    purchaseCost: r.purchaseCost || 0, repairCost: 0,
+    soldDate: '', soldTo: '', salePrice: 0, notes: '',
+    deviceType: r.deviceType, brand: r.brand, model: r.model,
+    storage: r.storage, color: r.color,
+    batteryHealth: r.batteryHealth, condition: r.condition,
+    deviceStatus: 'pending_repair', imeiNormalized: ctx.normalized,
+    autoCreated: true, sourceTicketId: r.id, batchId: r.batchId,
+  };
+}
+
+/**
+ * WHAT THE OWNER TYPED THAT AN ATTACH DOES NOT APPLY.
+ *
+ * THE RULE, extending the one `purchaseCost` already follows: an attach never
+ * rewrites the existing device's own record. That record is the device's, is
+ * often curated by hand, and a repair ticket is not the authority on it —
+ * overwriting somebody's `boughtFrom` or condition from an intake form would
+ * be the worse of the two mistakes.
+ *
+ * But the typed values are not thrown away either: they stay on the Repair
+ * document, where they are saved regardless, and this lists them so the
+ * attach notice can SAY which details were not applied. Silently swallowing
+ * what the owner just typed is the other way to get this wrong.
+ *
+ * Labels match the intake form's own field labels, so the message names the
+ * boxes the owner filled in.
+ */
+export function unappliedOnAttach(
+  r: Pick<Repair, 'boughtFrom' | 'batteryHealth' | 'condition' | 'purchaseCost'>,
+): string[] {
+  const out: string[] = [];
+  if (r.purchaseCost) out.push('Purchase Cost');
+  if ((r.boughtFrom || '').trim()) out.push('Bought From');
+  if ((r.batteryHealth || '').trim()) out.push('Battery Health');
+  if ((r.condition || '').trim()) out.push('Condition');
+  return out;
+}
+
 /** UI-facing summary of what a save just did, for RepairsView to surface as a
  *  blocking alert ('blocked') or a save-succeeded notice ('warning' /
  *  'created' / 'attached'). Built by the App-level save handler, which is the
@@ -194,4 +261,8 @@ export type AutoInventoryNotice =
   | { kind: 'blocked'; message: string }
   | { kind: 'warning'; message: string }
   | { kind: 'created'; sku: string }
-  | { kind: 'attached'; sku: string; previousStatus?: DeviceStatus };
+  | {
+      kind: 'attached'; sku: string; previousStatus?: DeviceStatus;
+      /** Intake details the owner typed that this attach left alone. */
+      unapplied?: string[];
+    };

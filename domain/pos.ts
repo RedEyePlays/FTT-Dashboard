@@ -77,6 +77,91 @@ export const taxAppliesForSale = (
 // non-cash part of the sale. "How much" is mixedSaleTax's job below;
 // this predicate only answers "is this sale taxed at all".
 
+/* ---------------- Saying so on screen ---------------- */
+
+/**
+ * WHETHER THE PER-LINE "TAXABLE" BOX CHANGES ANY NUMBER ON THIS SALE.
+ *
+ * THE CONFUSION THIS EXISTS FOR. The owner added a device to a cash sale, saw
+ * Taxable ticked on the line, and assumed tax was being charged. It was not: a
+ * cash sale with `cashTaxStatus: 'none'` — the default, on the default payment
+ * method — collects nothing whatever the lines say. So on the most common sale
+ * in the shop, every line showed a ticked, fully interactive checkbox that
+ * moved no figure. The summary did say "Tax (none)" at the bottom, and lost
+ * against a ticked box on every item.
+ *
+ * `taxable` still means exactly what it meant — "this item CAN be taxed" — and
+ * nothing here changes a stored flag, a default or a total. This answers only
+ * whether the box is doing anything right now, so the control can say so.
+ *
+ * MIXED IS NOT SIMPLY YES OR NO. `taxAppliesForSale` is true for a mixed sale,
+ * and with an untaxed cash half `mixedSaleTax` taxes whatever the cash does not
+ * cover — so the flags DO decide the taxable base and the box matters, which is
+ * what the mixed explainer already tells the cashier. The one case where they
+ * stop mattering is a hand-typed Tax Collected override: that number wins
+ * outright, so the flags change nothing at all.
+ */
+export interface TaxableControlState {
+  /** Does ticking this box change what the customer pays? */
+  applies: boolean;
+  /** Short parenthetical for the control's label; '' when it applies. */
+  suffix: string;
+  /** Why not, for a tooltip. '' when it applies. */
+  reason: string;
+}
+
+export function taxableControlState(input: {
+  paymentMethod: 'cash' | 'card' | 'mixed' | 'etransfer' | undefined;
+  cashTaxStatus: 'none' | 'separate' | 'included';
+  etransferTaxStatus: 'none' | 'separate';
+  /** True when a mixed sale's Tax Collected box has been typed into. */
+  mixedTaxOverride?: boolean;
+}): TaxableControlState {
+  const { paymentMethod, cashTaxStatus, etransferTaxStatus } = input;
+  if (paymentMethod === 'mixed') {
+    return input.mixedTaxOverride
+      ? {
+        applies: false,
+        suffix: 'not used — tax typed in',
+        reason: 'This sale uses the Tax Collected amount you typed, so the per-line taxable flags change nothing. '
+          + 'Clear that box to go back to the calculated tax.',
+      }
+      : { applies: true, suffix: '', reason: '' };
+  }
+  if (!taxAppliesForSale(paymentMethod, cashTaxStatus, etransferTaxStatus)) {
+    const method = paymentMethod === 'etransfer' ? 'e-transfer' : 'cash';
+    return {
+      applies: false,
+      suffix: `no tax on this ${method} sale`,
+      reason: `This ${method} sale is set to collect no tax, so ticking this changes nothing on it. `
+        + 'The flag is still saved — switch to card, or set this sale to charge tax, and it takes effect.',
+    };
+  }
+  return { applies: true, suffix: '', reason: '' };
+}
+
+/**
+ * WHY THE TAX LINE READS WHAT IT READS.
+ *
+ * "Tax (none)" was accurate and ambiguous: it said the same thing for a cash
+ * sale that charges no tax and for a taxed sale with nothing taxable in the
+ * cart, which are different situations with different fixes.
+ */
+export function taxSummaryLabel(input: {
+  paymentMethod: 'cash' | 'card' | 'mixed' | 'etransfer' | undefined;
+  cashTaxStatus: 'none' | 'separate' | 'included';
+  etransferTaxStatus: 'none' | 'separate';
+  taxRate: number;
+  taxableBase: number;
+}): string {
+  const { paymentMethod, cashTaxStatus, etransferTaxStatus, taxRate, taxableBase } = input;
+  if (!taxAppliesForSale(paymentMethod, cashTaxStatus, etransferTaxStatus)) {
+    return `Tax (none — no tax on this ${paymentMethod === 'etransfer' ? 'e-transfer' : 'cash'} sale)`;
+  }
+  if (taxableBase <= 0) return 'Tax (none — nothing in the cart is taxable)';
+  return `Tax (${taxRate}%)`;
+}
+
 /**
  * Tax on a MIXED sale where the cash half is taken untaxed.
  *

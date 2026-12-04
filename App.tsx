@@ -84,7 +84,7 @@ import {
   saveStaffBonus, deleteStaffBonus,
   saveExpense, saveReceipt, deleteReceipt, deleteExpense, saveRecurringExpense, deleteRecurringExpense,
 } from './services/firestoreDb';
-import { decideAutoInventory, autoInventoryPurchaseDrawerEffect, AutoInventoryNotice } from './domain/autoInventory';
+import { decideAutoInventory, autoInventoryPurchaseDrawerEffect, autoInventoryCandidate, unappliedOnAttach, AutoInventoryNotice } from './domain/autoInventory';
 import { buildQuickPurchaseItem, quickPurchaseDrawerEffect } from './domain/quickPurchase';
 import type { QuickPurchaseSaveInput } from './components/QuickPurchaseView';
 import { listingPlatformsLabel } from './domain/listing';
@@ -3112,7 +3112,17 @@ const App: React.FC = () => {
         return { kind: 'blocked', message: `IMEI "${decision.digits}" fails the checksum check — fix the entry or clear the IMEI/serial field before saving.` };
       }
       if (decision.action === 'noIdentifier') {
-        notice = { kind: 'warning', message: 'No IMEI or serial — device not added to inventory.' };
+        // NOW THE ROUTINE OUTCOME, not an edge case: the add-to-inventory
+        // toggle defaults on inside a private batch, so every ticket saved
+        // before the IMEI is scanned lands here. Worded as what happened and
+        // what to do about it rather than as a failure — the ticket saved
+        // fine, and this path is never re-evaluated after creation, so "add
+        // it by hand" is the honest instruction.
+        notice = {
+          kind: 'warning',
+          message: 'Ticket saved. It was not added to inventory: a device needs an IMEI or serial to have its own '
+            + 'inventory record, and none was entered. Add the device in Inventory by hand if you need it there.',
+        };
       } else if (decision.action === 'blockedClaimed') {
         return { kind: 'blocked', message: `This IMEI/serial matches an inventory record (${decision.match.sku || decision.match.item}) that is already ${decision.match.deviceStatus === 'sold' ? 'sold' : 'reserved for a customer'} — it can't be auto-attached to a new ticket. Double-check the IMEI/serial, or resolve the existing record first.` };
       } else if (decision.action === 'create' || decision.action === 'attach') {
@@ -3121,15 +3131,12 @@ const App: React.FC = () => {
         // it goes unused if the transaction resolves to 'attach' instead — an
         // accepted gap, same as any other SKU counter race.
         const sku = await handleGenerateSku('device', next.deviceType);
-        const candidate: InventoryItem = {
-          id: newId(), kind: 'device', sku, date: next.date || todayISO(),
-          item: [next.brand, next.model].filter(Boolean).join(' ') || next.model || next.deviceType || 'Device',
-          imei: next.imei || '', boughtFrom: '', purchaseCost: next.purchaseCost || 0, repairCost: 0,
-          soldDate: '', soldTo: '', salePrice: 0, notes: '',
-          deviceType: next.deviceType, brand: next.brand, model: next.model, storage: next.storage, color: next.color,
-          deviceStatus: 'pending_repair', imeiNormalized: decision.normalized,
-          autoCreated: true, sourceTicketId: next.id, batchId: next.batchId,
-        };
+        // Built by domain/autoInventory.ts so what the created device carries
+        // is a pure function of the ticket, and therefore assertable — see
+        // that module's comment on why this stopped being a literal here.
+        const candidate: InventoryItem = autoInventoryCandidate(next, {
+          id: newId(), sku, normalized: decision.normalized, todayISO: todayISO(),
+        });
         let result: Awaited<ReturnType<typeof commitAutoInventory>>;
         try {
           result = await commitAutoInventory(uid, { normalized: decision.normalized, candidate });
@@ -3171,7 +3178,13 @@ const App: React.FC = () => {
             saveItem(uid, 'inventory', { ...result.item, sourceTicketId: next.id });
           }
           inventoryFlagged = true;
-          notice = { kind: 'attached', sku: result.item.sku, previousStatus: result.item.deviceStatus };
+          // The intake details stay on the ticket and are NOT written onto the
+          // existing device — same rule purchaseCost has always followed. The
+          // notice names them so they are not silently swallowed either.
+          notice = {
+            kind: 'attached', sku: result.item.sku, previousStatus: result.item.deviceStatus,
+            unapplied: unappliedOnAttach(next),
+          };
         }
       }
     }

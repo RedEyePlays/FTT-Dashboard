@@ -156,6 +156,17 @@ export const hasBrandModel = (t: DeviceType): boolean => t !== 'Laptop';
 export const hasCondition = (t: DeviceType): boolean => t !== 'Laptop';
 
 /**
+ * The cosmetic grades the Condition dropdown offers.
+ *
+ * Here because `hasCondition` is here: the rule about which devices have a
+ * condition and the list of conditions they can have are one decision. It was
+ * copied verbatim in `components/ItemFormModal.tsx` and
+ * `components/InventoryView.tsx`, and a third copy for the repair intake form
+ * would have been the point at which two of them started to drift.
+ */
+export const DEVICE_CONDITIONS: string[] = ['New', 'Like New', 'Excellent', 'Good', 'Fair', 'For Parts'];
+
+/**
  * With no brand or model, `item` is the ONLY identity a laptop has — so it is
  * the one thing the form insists on. A phone can still be saved on an IMEI
  * alone, exactly as before.

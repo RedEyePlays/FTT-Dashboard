@@ -4,6 +4,8 @@ import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
 import { createRoot } from 'react-dom/client';
 import { act } from 'react';
 import { MobileCheckout } from './MobileCheckout';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 // The "Scan / Add" button is the main, thumb-sized CTA on the mobile
 // checkout screen. A phone has no wedge-scanner gun, so the field it reads
@@ -118,5 +120,52 @@ describe('MobileCheckout — typing in the Add device picker', () => {
     }
     expect(field.value).toBe(word);
     unmount();
+  });
+});
+
+/**
+ * THE TAXABLE BOX ON MOBILE MATCHES DESKTOP.
+ *
+ * Mobile has only the custom-item form's Taxable box — there is no per-line
+ * one here — and it reads the SAME computed state (useCheckout's
+ * `taxableControl`), so the two screens cannot end up saying different things
+ * about the same sale.
+ */
+describe('MobileCheckout taxable control', () => {
+  const openCustom = (host: HTMLElement) => {
+    const add = Array.from(host.querySelectorAll('button')).find(b => (b.textContent || '').includes('Custom'));
+    expect(add).toBeTruthy();
+    act(() => { (add as HTMLButtonElement).click(); });
+  };
+  const taxLabel = (host: HTMLElement) =>
+    Array.from(host.querySelectorAll('label')).find(l => (l.textContent || '').includes('Taxable'));
+
+  it('marks the box as not applying on a cash sale, and keeps it clickable', () => {
+    const m = mount(<MobileCheckout inventory={[]} onComplete={() => {}} />);
+    openCustom(m.host);
+    const label = taxLabel(m.host);
+    expect(label).toBeTruthy();
+    expect(label!.textContent).toContain('no tax on this cash sale');
+    const box = label!.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    expect(box.disabled).toBe(false);
+    expect(box.checked).toBe(true);
+    act(() => { box.click(); });
+    expect((taxLabel(m.host)!.querySelector('input') as HTMLInputElement).checked).toBe(false);
+    m.unmount();
+  });
+
+  /**
+   * The summary ROW's wording is asserted on desktop
+   * (components/CartSaleView.test.tsx) and at source in
+   * domain/taxableControl.test.ts. What is worth pinning here is that mobile
+   * reads the same two values rather than printing its own bare "Tax" —
+   * which is what it did before, with no reason given at all.
+   */
+  it('reads the SAME computed values as desktop, not its own wording', () => {
+    const src = readFileSync(join(__dirname, 'MobileCheckout.tsx'), 'utf8');
+    expect(src).toContain('cx.taxSummary');
+    expect(src).toContain('cx.taxableControl');
+    // And no hand-rolled label left behind.
+    expect(src).not.toMatch(/>Tax<\/span>/);
   });
 });
