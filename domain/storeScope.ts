@@ -3,7 +3,7 @@ import {
   PayPeriodPaid, Repair, SalesTransaction, Settlement, StaffBonus, TimeEntry,
 } from '../types';
 import { activeLocations, defaultLocation, LocationMember, permittedLocations } from './locations';
-import { PaidBreakReasons, workedHours } from './timeclock';
+import { PaidBreakRule, workedHours } from './timeclock';
 import { toISODate } from './dates';
 
 /**
@@ -252,14 +252,20 @@ export const indexInventory = (inventory: InventoryItem[]): Map<string, Inventor
 
 /**
  * Everything the filters need that the record itself cannot say.
- * `now` and `paidReasons` are only used by the wage split.
+ * `now` and `paidBreakRule` are only used by the wage split.
  */
 export interface ScopeContext {
   locations: Location[];
   /** Stamped shifts — the only evidence of which store a wage was earned at. */
   timeEntries?: TimeEntry[];
-  /** settings.operations.paidBreakReasons, so the wage split weights match payroll. */
-  paidReasons?: PaidBreakReasons;
+  /**
+   * The whole paid-break policy — reasons AND the per-shift cap — because the
+   * wage split weights MUST match payroll to the cent. A bare reason list
+   * still works and means no cap; what must never happen is this reading a
+   * different rule from the payroll screen, which would make store-level
+   * profit and company payroll disagree by exactly the capped minutes.
+   */
+  paidBreakRule?: PaidBreakRule;
   now?: number;
 }
 
@@ -344,7 +350,7 @@ export const scopePayPeriods = (
   const defaultId = defaultStoreId(ctx.locations);
   const entries = ctx.timeEntries || [];
   const now = ctx.now ?? Date.now();
-  const paidReasons = ctx.paidReasons || [];
+  const paidBreakRule = ctx.paidBreakRule || [];
   const out: PayPeriodPaid[] = [];
   for (const p of payPeriods || []) {
     const mine = entries.filter(e => e.userId === p.userId
@@ -354,7 +360,7 @@ export const scopePayPeriods = (
     let total = 0;
     let atStore = 0;
     for (const e of mine) {
-      const h = workedHours(e, now, paidReasons);
+      const h = workedHours(e, now, paidBreakRule);
       if (h <= 0) continue;
       total += h;
       if (recordStore(e, defaultId) === scope) atStore += h;

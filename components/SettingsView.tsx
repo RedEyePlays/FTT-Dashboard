@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Store, Building2, Wrench, ShoppingCart, Percent, Tag, Contact, LayoutDashboard,
   Palette, ShieldCheck, DatabaseBackup, Info, Save, RotateCcw, Check, Lock, Plus, Trash2,
@@ -16,7 +16,7 @@ import { AiUsagePanel } from './AiUsagePanel';
 import { ModelAliasesPanel } from './ModelAliasesPanel';
 import { newShareToken } from '../domain/buildShare';
 import { kioskUrl, TRADE_IN_CONDITIONS } from '../domain/showroom';
-import { PayCycle, PAY_CYCLE_LABEL, BREAK_REASONS } from '../domain/timeclock';
+import { PayCycle, PAY_CYCLE_LABEL, BREAK_REASONS, PaidBreakPolicy, paidBreakRuleNote } from '../domain/timeclock';
 import { ExpenseCategory } from '../domain/expenses';
 import { newId } from '../domain/ids';
 import { MAX_PUSH_DOWN_MM } from '../services/labelLayout';
@@ -90,7 +90,7 @@ interface Props {
   // how many periods actually recalculate — Settings must not guess at a
   // number that changes what people are paid. Returning false leaves the
   // setting alone. Omitted (e.g. in tests) means no confirm.
-  confirmPaidBreakChange?: (next: BreakReason[]) => boolean;
+  confirmPaidBreakChange?: (next: PaidBreakPolicy) => boolean;
   /** Needed to read this workspace's AI usage counters (owner-only). */
   workspaceId?: string;
   /**
@@ -432,7 +432,7 @@ const CustomersSection: React.FC<{ draft: AppSettings; patch: PatchFn }> = ({ dr
   </SettingsSection>
 );
 
-const OperationsSection: React.FC<{ draft: AppSettings; patch: PatchFn; confirmPaidBreakChange?: (next: BreakReason[]) => boolean; canManage?: boolean; workspaceId?: string }> = ({ draft, patch, confirmPaidBreakChange, canManage = false, workspaceId }) => (
+const OperationsSection: React.FC<{ draft: AppSettings; patch: PatchFn; confirmPaidBreakChange?: (next: PaidBreakPolicy) => boolean; canManage?: boolean; workspaceId?: string }> = ({ draft, patch, confirmPaidBreakChange, canManage = false, workspaceId }) => (
   <SettingsSection title="Operations" description="Defaults and windows for the cash drawer, sale reversals and inventory alerts.">
     <SettingsCard>
       <SettingsTextField label="Default opening cash float ($)" type="number" min={0} step={0.01}
@@ -508,10 +508,15 @@ const OperationsSection: React.FC<{ draft: AppSettings; patch: PatchFn; confirmP
       {canManage && <RegisterModeToggle />}
       <PaidBreakPicker
         value={draft.operations.paidBreakReasons || []}
+        capMinutes={draft.operations.paidBreakCapMinutes || 0}
         confirmChange={confirmPaidBreakChange}
         // Stamped so a pay period approved under the previous setting can be
-        // DATED as such rather than merely flagged.
-        onChange={v => patch('operations', { paidBreakReasons: v, paidBreakReasonsUpdatedAt: Date.now() })} />
+        // DATED as such rather than merely flagged. ONE date for the whole
+        // paid-break setting — the reason list and the cap are two halves of
+        // one promise, and the note reads the same whichever moved.
+        onChange={(v, capMinutes) => patch('operations', {
+          paidBreakReasons: v, paidBreakCapMinutes: capMinutes, paidBreakReasonsUpdatedAt: Date.now(),
+        })} />
     </SettingsCard>
   </SettingsSection>
 );
@@ -1031,15 +1036,28 @@ const AboutSection: React.FC<{ appVersion: string; role: Role }> = ({ appVersion
 // personal and bank unpaid, on the same shift.
 const PaidBreakPicker: React.FC<{
   value: BreakReason[];
-  onChange: (v: BreakReason[]) => void;
-  confirmChange?: (next: BreakReason[]) => boolean;
-}> = ({ value, onChange, confirmChange }) => {
-  // Ticking a reason here rewrites hours for every period that hasn't been
-  // paid yet. The owner is told how many, for real, BEFORE the change lands.
+  /** Minutes of paid break per shift; 0 = no cap. */
+  capMinutes: number;
+  onChange: (v: BreakReason[], capMinutes: number) => void;
+  confirmChange?: (next: PaidBreakPolicy) => boolean;
+}> = ({ value, capMinutes, onChange, confirmChange }) => {
+  // Ticking a reason here — or changing the cap — rewrites hours for every
+  // period that hasn't been paid yet. The owner is told how many, for real,
+  // BEFORE the change lands.
+  const commit = (reasons: BreakReason[], cap: number) => {
+    if (confirmChange && !confirmChange({ reasons, capMinutes: cap })) return;
+    onChange(reasons, cap);
+  };
   const toggle = (id: BreakReason) => {
-    const next = value.includes(id) ? value.filter(v => v !== id) : [...value, id];
-    if (confirmChange && !confirmChange(next)) return;
-    onChange(next);
+    commit(value.includes(id) ? value.filter(v => v !== id) : [...value, id], capMinutes);
+  };
+  /** Typed into, then committed on blur — a confirm per keystroke is unusable. */
+  const [capDraft, setCapDraft] = useState(String(capMinutes || ''));
+  useEffect(() => { setCapDraft(String(capMinutes || '')); }, [capMinutes]);
+  const commitCap = () => {
+    const next = Math.max(0, Math.round(parseFloat(capDraft) || 0));
+    if (next === capMinutes) { setCapDraft(String(capMinutes || '')); return; }
+    commit(value, next);
   };
   return (
     <div className="py-2">
@@ -1059,6 +1077,39 @@ const PaidBreakPicker: React.FC<{
       </div>
       {value.length === 0 && (
         <p className="text-[11px] text-slate-400 mt-1.5">Nothing selected — every break is deducted from paid hours.</p>
+      )}
+
+      {/* THE CAP. Only offered once something is paid, because a ceiling on
+          nothing is just a confusing box. 30 is the obvious value here, in
+          the UI where the owner can see and change it — there is no 30 in
+          the maths (domain/timeclock.ts). */}
+      {value.length > 0 && (
+        <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+          <label className="block text-sm font-medium text-slate-700 dark:text-slate-200" htmlFor="paid-break-cap">
+            Most paid break time per shift
+          </label>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 mb-2">
+            Minutes. Break time beyond this is unpaid — the earliest break in the shift is paid first.
+            Leave it at 0 for no limit, which is how it has always worked.
+          </p>
+          <div className="flex items-center gap-2 flex-wrap">
+            <input id="paid-break-cap" type="number" min={0} step={5} inputMode="numeric"
+              aria-label="Most paid break time per shift, in minutes"
+              value={capDraft}
+              onChange={e => setCapDraft(e.target.value)}
+              onBlur={commitCap}
+              onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
+              className={`${rowInputCls} w-24`} />
+            <span className="text-xs text-slate-500 dark:text-slate-400">minutes</span>
+            {capMinutes !== 30 && (
+              <button type="button" onClick={() => commit(value, 30)}
+                className="px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700">
+                Use 30 minutes
+              </button>
+            )}
+          </div>
+          <p className="text-[11px] text-slate-400 mt-1.5">{paidBreakRuleNote({ reasons: value, capMinutes })}</p>
+        </div>
       )}
     </div>
   );

@@ -18,7 +18,7 @@ import { belowFloorSales, belowFloorCountLabel, trimBelowFloorRows } from '../do
 import {
   salesLedger, trimLedger, salesLedgerCsvRows, ledgerSellers, LedgerLineKind, LedgerFilter,
 } from '../domain/salesLedger';
-import { entriesOnDate, workedHours, PaidBreakReasons } from '../domain/timeclock';
+import { entriesOnDate, workedHours, PaidBreakRule } from '../domain/timeclock';
 import {
   buildDayLedger, cashOnly, shortfallWalk, rowsForWalkLine, dayLedgerFacts,
   trimForViewer, ledgerCsvRows, WalkLine,
@@ -67,9 +67,9 @@ interface Props {
   // settings.operations.booksStartDate — every total on every tab starts here
   // when set, and each tab says so when a chosen range reaches further back.
   booksStartDate?: string;
-  // settings.operations.paidBreakReasons — break kinds that still count as
+  // settings.operations.paidBreakRule — break kinds that still count as
   // paid hours in the Day History figures.
-  paidBreakReasons?: PaidBreakReasons;
+  paidBreakRule?: PaidBreakRule;
   settlements: Settlement[];
   deviceBuyers: DeviceBuyer[];
   expenses: Expense[];
@@ -176,7 +176,7 @@ const tabAllowed = (id: TabId, perms: { canReconcile: boolean; canViewProfit: bo
 };
 
 export const ReportsView: React.FC<Props> = ({
-  salesTransactions, cashReconciliations, storeDrawers, storeLabel, cashSalesFor, inventory, payPeriods, staffBonuses = [], booksStartDate, paidBreakReasons = [], settlements, deviceBuyers, onSaveReconciliation,
+  salesTransactions, cashReconciliations, storeDrawers, storeLabel, cashSalesFor, inventory, payPeriods, staffBonuses = [], booksStartDate, paidBreakRule = [], settlements, deviceBuyers, onSaveReconciliation,
   repairs, customers, auditLogs, activity, timeEntries, users, expenses, expenseCategories,
   recurringExpenses, canAddExpense, canViewAllExpenses, currentUserId, canReconcile, canViewProfit,
   canViewDetailedProfit = false,
@@ -227,8 +227,8 @@ export const ReportsView: React.FC<Props> = ({
    */
   const defaultLocationId = useMemo(() => defaultStoreId(locations), [locations]);
   const scopeCtx = useMemo(
-    () => ({ locations, timeEntries, paidReasons: paidBreakReasons }),
-    [locations, timeEntries, paidBreakReasons],
+    () => ({ locations, timeEntries, paidBreakRule }),
+    [locations, timeEntries, paidBreakRule],
   );
   const plInput = useMemo(
     () => scopeProfitLossInput(fullPlInput, reportScope, scopeCtx),
@@ -267,7 +267,7 @@ export const ReportsView: React.FC<Props> = ({
           salesTransactions={salesTransactions} cashReconciliations={drawers}
           storeLabel={storeLabel} cashSalesFor={cashSalesOn}
           repairs={repairs} inventory={inventory} customers={customers} auditLogs={auditLogs} activity={activity}
-          timeEntries={timeEntries} users={users} settlements={settlements} booksStartDate={booksStartDate} paidBreakReasons={paidBreakReasons}
+          timeEntries={timeEntries} users={users} settlements={settlements} booksStartDate={booksStartDate} paidBreakRule={paidBreakRule}
           expenses={expenses} staffBonuses={staffBonuses} canViewDetailedProfit={canViewDetailedProfit}
         />
       )}
@@ -321,7 +321,7 @@ const DailyHistoryTab: React.FC<{
   // day's history reconciles with the P&L tab for the same date.
   settlements: Settlement[];
   booksStartDate?: string;
-  paidBreakReasons?: PaidBreakReasons;
+  paidBreakRule?: PaidBreakRule;
   // The Money Trail's other sources. `expenses` is the FULL workspace array,
   // not the per-viewer filtered one: a manager must be able to account for
   // every dollar that left the till on a short day, and an expense paid in
@@ -334,7 +334,7 @@ const DailyHistoryTab: React.FC<{
   // store by the caller, and these two say which and supply its takings.
   storeLabel?: string;
   cashSalesFor?: (date: string) => number;
-}> = ({ salesTransactions, cashReconciliations, repairs, inventory, customers, auditLogs, activity, timeEntries, users, settlements, booksStartDate, paidBreakReasons = [], expenses = [], staffBonuses = [], canViewDetailedProfit = false, storeLabel, cashSalesFor }) => {
+}> = ({ salesTransactions, cashReconciliations, repairs, inventory, customers, auditLogs, activity, timeEntries, users, settlements, booksStartDate, paidBreakRule = [], expenses = [], staffBonuses = [], canViewDetailedProfit = false, storeLabel, cashSalesFor }) => {
   const [date, setDate] = useState(todayISO());
   const now = Date.now();
 
@@ -371,7 +371,7 @@ const DailyHistoryTab: React.FC<{
   const dayEntries = useMemo(() => entriesOnDate(timeEntries, date), [timeEntries, date]);
   const hoursByUser = useMemo(() => {
     const byUser = new Map<string, number>();
-    for (const e of dayEntries) byUser.set(e.userId, (byUser.get(e.userId) || 0) + workedHours(e, now, paidBreakReasons));
+    for (const e of dayEntries) byUser.set(e.userId, (byUser.get(e.userId) || 0) + workedHours(e, now, paidBreakRule));
     return [...byUser.entries()]
       .map(([userId, hours]) => ({ userId, name: nameById.get(userId) || userId, hours }))
       .sort((x, y) => x.name.localeCompare(y.name));

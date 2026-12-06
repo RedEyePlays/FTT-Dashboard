@@ -11,11 +11,11 @@ import {
 } from '../domain/bonuses';
 import {
   BREAK_REASONS, breakReasonLabel, openEntryFor, isOnBreak, workedHours, isClockedIn,
-  shiftHours, totalShiftHours, shiftHoursLabel, isPaidBreak, isPayrollStaff, PaidBreakReasons,
+  shiftHours, totalShiftHours, shiftHoursLabel, isPaidBreak, isPayrollStaff, PaidBreakRule,
   hoursInRange, dayRange, weekRange, recentPayPeriods, periodPayFor, paidKey,
   toISODate, periodEndInclusive, entriesOnDate, PayPeriod, PayCycle, PAY_CYCLE_DAYS,
   isMissedClockOut, missedClockOuts, isValidClockOutCorrection, isCorrectedEntry, payrollFlagsFor,
-  isLongShift, DEFAULT_LONG_SHIFT_HOURS,
+  isLongShift, DEFAULT_LONG_SHIFT_HOURS, breakSplit, breakPayLabel, paidBreakRuleNote, paidBreakCapOf, capLabel,
   ShiftEdit, validateShiftEdit, shiftEditChanges, shiftEditPreview, correctionHistoryLines,
 } from '../domain/timeclock';
 import { newId } from '../domain/ids';
@@ -78,9 +78,9 @@ interface Props {
   // Jump to Users, so the payroll screen's "no rate set" warning links straight
   // to where the rate is actually set.
   onOpenUsers?: () => void;
-  // settings.operations.paidBreakReasons — break kinds the shop pays through.
+  // settings.operations.paidBreakRule — break kinds the shop pays through.
   // Empty (the default) means every break is deducted, exactly as before.
-  paidBreakReasons?: PaidBreakReasons;
+  paidBreakRule?: PaidBreakRule;
   // settings.general.timeZone — THE SHOP'S zone, not the reader's device.
   //
   // Every time and date on this screen is rendered in it and labelled with it.
@@ -94,7 +94,7 @@ interface Props {
   longShiftHours?: number;
   // When that setting last changed, used only to DATE the note on a period
   // approved under the previous one.
-  paidBreakReasonsUpdatedAt?: number;
+  paidBreakRuleUpdatedAt?: number;
   // Staff bonuses (domain/bonuses.ts) — one-off payments on top of hours.
   // `staffBonuses` is pre-filtered by the caller to what this viewer may see;
   // `canAddBonus` is owner-only.
@@ -138,8 +138,8 @@ export const TimeClockView: React.FC<Props> = ({
   me, users, entries, payPeriods, payPeriodApprovals, payCycle, payAnchorISO, canManagePayroll, canMarkPaid,
   onClockIn, onClockOut, onStartBreak, onEndBreak, onApprovePeriod, onApproveAllPeriod, onMarkPaid, onUnmarkPaid, onCorrectClockOut, onOpenUsers,
   canEditShifts = false, onEditShift,
-  staffBonuses = [], canAddBonus = false, onSaveBonus, onDeleteBonus, paidBreakReasons = [],
-  paidBreakReasonsUpdatedAt, shopTimeZone, longShiftHours = DEFAULT_LONG_SHIFT_HOURS,
+  staffBonuses = [], canAddBonus = false, onSaveBonus, onDeleteBonus, paidBreakRule = [],
+  paidBreakRuleUpdatedAt, shopTimeZone, longShiftHours = DEFAULT_LONG_SHIFT_HOURS,
   locations = [],
 }) => {
   const now = useNow();
@@ -203,7 +203,7 @@ export const TimeClockView: React.FC<Props> = ({
               </div>
               <p className="text-xs text-slate-400">
                 Clocked in at {new Date(myOpen.clockIn).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                {' · '}worked {fmtHours(workedHours(myOpen, now, paidBreakReasons))} this shift
+                {' · '}worked {fmtHours(workedHours(myOpen, now, paidBreakRule))} this shift
               </p>
               {/* WHERE THIS SHIFT IS BEING RECORDED. Fixed at clock-in for the
                   life of the shift: clocking out from another device does not
@@ -258,7 +258,7 @@ export const TimeClockView: React.FC<Props> = ({
         <StoreScope stores={visibleStores} value={storeFilter} onChange={setStoreFilter} />
       )}
 
-      {canManagePayroll && <DailyHours users={users} entries={scopedEntries} allEntries={entries} now={now} onCorrectClockOut={onCorrectClockOut} canEditShifts={canEditShifts} onEditShift={onEditShift} paidBreakReasons={paidBreakReasons} zone={shopTimeZone} longShiftHours={longShiftHours} />}
+      {canManagePayroll && <DailyHours users={users} entries={scopedEntries} allEntries={entries} now={now} onCorrectClockOut={onCorrectClockOut} canEditShifts={canEditShifts} onEditShift={onEditShift} paidBreakRule={paidBreakRule} zone={shopTimeZone} longShiftHours={longShiftHours} />}
 
       {/* --- Payroll summary (owner/manager) ------------------------------ */}
       {canManagePayroll && (
@@ -294,8 +294,8 @@ export const TimeClockView: React.FC<Props> = ({
           canAddBonus={canAddBonus}
           onAddBonus={(u, periodStart) => setBonusFor({ user: u, periodStart })}
           onDeleteBonus={onDeleteBonus}
-          paidBreakReasons={paidBreakReasons}
-          paidBreakReasonsUpdatedAt={paidBreakReasonsUpdatedAt}
+          paidBreakRule={paidBreakRule}
+          paidBreakRuleUpdatedAt={paidBreakRuleUpdatedAt}
           onOpenUsers={onOpenUsers}
         />
       )}
@@ -630,10 +630,10 @@ const ShiftEditor: React.FC<{
   others: TimeEntry[];
   now: number;
   zone?: string;
-  paidBreakReasons?: PaidBreakReasons;
+  paidBreakRule?: PaidBreakRule;
   onCancel: () => void;
   onSave: (edit: ShiftEdit, note: string) => void;
-}> = ({ entry, others, now, zone, paidBreakReasons = [], onCancel, onSave }) => {
+}> = ({ entry, others, now, zone, paidBreakRule = [], onCancel, onSave }) => {
   const [clockIn, setClockIn] = useState(() => toShopInput(entry.clockIn, zone));
   const [clockOut, setClockOut] = useState(() => (entry.clockOut != null ? toShopInput(entry.clockOut, zone) : ''));
   const [breaks, setBreaks] = useState<BreakDraft[]>(() => (entry.breaks || []).map(b => ({
@@ -663,10 +663,10 @@ const ShiftEditor: React.FC<{
 
   const problems = validateShiftEdit(entry, edit, now, others);
   const changes = shiftEditChanges(entry, edit);
-  const beforeHours = workedHours(entry, now, paidBreakReasons);
+  const beforeHours = workedHours(entry, now, paidBreakRule);
   // Only previewed once the edit is sound: hours computed from an invalid
   // shift are a number nobody should be reading off the screen.
-  const afterHours = problems.length === 0 ? workedHours(shiftEditPreview(entry, edit), now, paidBreakReasons) : null;
+  const afterHours = problems.length === 0 ? workedHours(shiftEditPreview(entry, edit), now, paidBreakRule) : null;
   const offset = deviceDiffersFromShop(now, zone);
   const canSave = problems.length === 0 && changes.length > 0 && note.trim().length > 0;
   const maxNow = toShopInput(now, zone);
@@ -723,7 +723,7 @@ const ShiftEditor: React.FC<{
                 // the settings array here — so the label beside a reason and
                 // the figure in the preview can never disagree.
                 <option key={r.id} value={r.id}>
-                  {r.label}{isPaidBreak({ id: 'x', start: 0, reason: r.id }, paidBreakReasons) ? ' (paid)' : ''}
+                  {r.label}{isPaidBreak({ id: 'x', start: 0, reason: r.id }, paidBreakRule) ? ' (paid)' : ''}
                 </option>
               ))}
             </select>
@@ -808,7 +808,7 @@ const CorrectedMarker: React.FC<{ entry: TimeEntry; zone?: string }> = ({ entry,
   </span>
 );
 
-const DailyHours: React.FC<{ users: AppUser[]; entries: TimeEntry[]; allEntries: TimeEntry[]; now: number; onCorrectClockOut: (entryId: string, newClockOut: number) => void; canEditShifts?: boolean; onEditShift?: (entryId: string, edit: ShiftEdit, note: string) => void; paidBreakReasons?: PaidBreakReasons; zone?: string; longShiftHours?: number }> = ({ users, entries, allEntries, now, onCorrectClockOut, canEditShifts = false, onEditShift, paidBreakReasons = [], zone, longShiftHours = DEFAULT_LONG_SHIFT_HOURS }) => {
+const DailyHours: React.FC<{ users: AppUser[]; entries: TimeEntry[]; allEntries: TimeEntry[]; now: number; onCorrectClockOut: (entryId: string, newClockOut: number) => void; canEditShifts?: boolean; onEditShift?: (entryId: string, edit: ShiftEdit, note: string) => void; paidBreakRule?: PaidBreakRule; zone?: string; longShiftHours?: number }> = ({ users, entries, allEntries, now, onCorrectClockOut, canEditShifts = false, onEditShift, paidBreakRule = [], zone, longShiftHours = DEFAULT_LONG_SHIFT_HOURS }) => {
   // The date pickers and the range filter work in SHOP dates, so a row
   // cannot appear under a date outside the range the reader selected — which
   // is what happens the moment display and filtering use different zones.
@@ -832,8 +832,8 @@ const DailyHours: React.FC<{ users: AppUser[]; entries: TimeEntry[]; allEntries:
   // owner was looking at a different day when it mattered and a flag only on
   // the review would not have caught it either.
   const longOnes = useMemo(
-    () => entries.filter(e => isLongShift(e, now, longShiftHours, paidBreakReasons)).sort((a, b) => a.clockIn - b.clockIn),
-    [entries, now, longShiftHours, paidBreakReasons],
+    () => entries.filter(e => isLongShift(e, now, longShiftHours, paidBreakRule)).sort((a, b) => a.clockIn - b.clockIn),
+    [entries, now, longShiftHours, paidBreakRule],
   );
   const jumpToMissed = (e: TimeEntry) => { const d = fmtDate(e.clockIn, zone); setFrom(d); setTo(d); setFixing(e.id); };
 
@@ -848,10 +848,10 @@ const DailyHours: React.FC<{ users: AppUser[]; entries: TimeEntry[]; allEntries:
         userId,
         name: nameById.get(userId) || userId,
         shifts: [...list].sort((a, b) => a.clockIn - b.clockIn),
-        totalHours: list.reduce((s, e) => s + workedHours(e, now, paidBreakReasons), 0),
+        totalHours: list.reduce((s, e) => s + workedHours(e, now, paidBreakRule), 0),
       }))
       .sort((a, b) => a.name.localeCompare(b.name));
-  }, [entries, lo, hi, nameById, now, zone, paidBreakReasons]);
+  }, [entries, lo, hi, nameById, now, zone, paidBreakRule]);
 
   const grandTotal = groups.reduce((s, g) => s + g.totalHours, 0);
   const singleDay = lo === hi;
@@ -900,7 +900,7 @@ const DailyHours: React.FC<{ users: AppUser[]; entries: TimeEntry[]; allEntries:
           {longOnes.map(e => (
             <button key={e.id} onClick={() => { const d = fmtDate(e.clockIn, zone); setFrom(d); setTo(d); setFixing(e.id); }}
               className="text-xs font-medium px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 hover:bg-amber-200 dark:hover:bg-amber-800/60">
-              {nameById.get(e.userId) || e.userId} · {fmtDate(e.clockIn, zone)} · {fmtHours(workedHours(e, now, paidBreakReasons))}
+              {nameById.get(e.userId) || e.userId} · {fmtDate(e.clockIn, zone)} · {fmtHours(workedHours(e, now, paidBreakRule))}
             </button>
           ))}
         </div>
@@ -925,7 +925,7 @@ const DailyHours: React.FC<{ users: AppUser[]; entries: TimeEntry[]; allEntries:
                   {g.shifts.map(e => {
                     const stale = isMissedClockOut(e, now, zone);
                     const hasCorrections = isCorrectedEntry(e);
-                    const tooLong = isLongShift(e, now, longShiftHours, paidBreakReasons);
+                    const tooLong = isLongShift(e, now, longShiftHours, paidBreakRule);
                     return (
                       <React.Fragment key={e.id}>
                         <tr>
@@ -948,7 +948,7 @@ const DailyHours: React.FC<{ users: AppUser[]; entries: TimeEntry[]; allEntries:
                                   <AlertTriangle className="w-3 h-3" /> long
                                 </span>
                               )}
-                              {fmtHours(workedHours(e, now, paidBreakReasons))}
+                              {fmtHours(workedHours(e, now, paidBreakRule))}
                               {/* ON EVERY SHIFT, not only open or missed ones.
                                   This used to be `(stale || isClockedIn(e))`, so a
                                   shift with a clock-out was frozen in the UI
@@ -996,7 +996,7 @@ const DailyHours: React.FC<{ users: AppUser[]; entries: TimeEntry[]; allEntries:
                                   list this table renders: an overlap is an overlap
                                   whichever store or day the other shift is on. */}
                               <ShiftEditor entry={e} others={allEntries} now={now} zone={zone}
-                                paidBreakReasons={paidBreakReasons}
+                                paidBreakRule={paidBreakRule}
                                 onCancel={() => setEditing(null)}
                                 onSave={(edit, note) => { onEditShift(e.id, edit, note); setEditing(null); }} />
                             </td>
@@ -1044,8 +1044,8 @@ const PayrollSummary: React.FC<{
   canAddBonus?: boolean;
   onAddBonus?: (user: AppUser, periodStart: string) => void;
   onDeleteBonus?: (bonusId: string) => void;
-  paidBreakReasons?: PaidBreakReasons;
-  paidBreakReasonsUpdatedAt?: number;
+  paidBreakRule?: PaidBreakRule;
+  paidBreakRuleUpdatedAt?: number;
   // Jump to Users, so the "no rate set" warning is one click from fixing it
   // rather than an instruction to go and find the screen yourself.
   onOpenUsers?: () => void;
@@ -1059,7 +1059,7 @@ const PayrollSummary: React.FC<{
   visibleStores?: Location[];
   storeFilter?: string;
   defaultLocationId?: string;
-}> = ({ users, entries, payPeriods, payPeriodApprovals, payCycle, payAnchorISO, now, canApprove, canMarkPaid, canEditShifts = false, onEditShift, onApprovePeriod, onApproveAllPeriod, onMarkPaid, onUnmarkPaid, staffBonuses = [], canAddBonus = false, onAddBonus, onDeleteBonus, paidBreakReasons = [], paidBreakReasonsUpdatedAt, onOpenUsers, zone, longShiftHours = DEFAULT_LONG_SHIFT_HOURS, locations = [], visibleStores = [], storeFilter = '', defaultLocationId = '' }) => {
+}> = ({ users, entries, payPeriods, payPeriodApprovals, payCycle, payAnchorISO, now, canApprove, canMarkPaid, canEditShifts = false, onEditShift, onApprovePeriod, onApproveAllPeriod, onMarkPaid, onUnmarkPaid, staffBonuses = [], canAddBonus = false, onAddBonus, onDeleteBonus, paidBreakRule = [], paidBreakRuleUpdatedAt, onOpenUsers, zone, longShiftHours = DEFAULT_LONG_SHIFT_HOURS, locations = [], visibleStores = [], storeFilter = '', defaultLocationId = '' }) => {
   const days = PAY_CYCLE_DAYS[payCycle];
   // BOTH GROUPS' periods, newest first. On a bi-weekly cycle the two groups are
   // paid on alternating weeks (domain/payGroups.ts), so the picker interleaves
@@ -1125,13 +1125,13 @@ const PayrollSummary: React.FC<{
   );
 
   const rows = staff.map(u => {
-    // paidBreakReasons matters here: without it this table showed gross pay
+    // paidBreakRule matters here: without it this table showed gross pay
     // computed as if no break were ever paid, contradicting the breakdown
     // line right above it.
     // rateAtFor prices each shift at the rate in force on the day it was
     // clocked in, so a raise inside this period doesn't reprice the hours
     // before it (domain/payRates.ts).
-    const pay = periodPayFor(entries, u.id, u.hourlyRate, period, now, paidBreakReasons, rateAtFor(u));
+    const pay = periodPayFor(entries, u.id, u.hourlyRate, period, now, paidBreakRule, rateAtFor(u));
     const key = userPeriodKey(u.id, period);
     const paid = paidByKey.get(key);
     const approved = approvedByKey.get(key);
@@ -1141,7 +1141,7 @@ const PayrollSummary: React.FC<{
     // one approval (domain/shiftLocation.ts).
     const byStore = breakdownStores.length > 1
       ? periodPayByStore(entries, u, period, now, {
-          stores: breakdownStores, defaultLocationId, paidReasons: paidBreakReasons, rateAt: rateAtFor(u),
+          stores: breakdownStores, defaultLocationId, paidBreakRule, rateAt: rateAtFor(u),
         })
       : [];
     return { user: u, pay, paid, approved, byStore };
@@ -1152,8 +1152,8 @@ const PayrollSummary: React.FC<{
   const totalBonus = rows.reduce((s, r) => s + periodPayTotals(r.pay.gross, staffBonuses, r.user.id, periodStartISO).bonus, 0);
 
   const flags = useMemo(
-    () => payrollFlagsFor(entries, users, period, now, paidBreakReasons, longShiftHours),
-    [entries, users, period, now, paidBreakReasons, longShiftHours],
+    () => payrollFlagsFor(entries, users, period, now, paidBreakRule, longShiftHours),
+    [entries, users, period, now, paidBreakRule, longShiftHours],
   );
 
   // WHAT EACH STORE COST TO RUN this period — the question the owner is
@@ -1219,12 +1219,37 @@ const PayrollSummary: React.FC<{
     const shifts = entries
       .filter(e => e.userId === userId && e.clockIn >= period.start && e.clockIn < period.end)
       .sort((a, b) => a.clockIn - b.clockIn)
-      .map(e => ({ date: toISODate(e.clockIn), in: fmtTime(e.clockIn), out: e.clockOut ? fmtTime(e.clockOut) : '—', hours: workedHours(e, now, paidBreakReasons).toFixed(2) }));
-    printPayStub(nameOf(r.user), { name: nameOf(r.user), hours: r.pay.hours, rate: r.pay.rate, gross: r.pay.gross, bonus: periodPayTotals(r.pay.gross, staffBonuses, r.user.id, periodStartISO).bonus }, { label: periodLabel(period) }, shifts, { storeName: getStoreProfile().storeName });
+      .map(e => {
+        // THE SAME THREE FIGURES THE SCREEN USES, from the same function —
+        // never recomputed for print. `in − out − unpaidBreak = hours` holds
+        // on the page because `shiftHours` derives all of them together.
+        const h = shiftHours(e, now, paidBreakRule);
+        return {
+          date: toISODate(e.clockIn), in: fmtTime(e.clockIn), out: e.clockOut ? fmtTime(e.clockOut) : '—',
+          hours: h.worked.toFixed(2),
+          unpaidBreak: h.unpaidBreak >= 0.005 ? h.unpaidBreak.toFixed(2) : '',
+        };
+      });
+    const periodShifts = entries.filter(e => e.userId === userId && e.clockIn >= period.start && e.clockIn < period.end);
+    const breaks = totalShiftHours(periodShifts, now, paidBreakRule);
+    printPayStub(nameOf(r.user), { name: nameOf(r.user), hours: r.pay.hours, rate: r.pay.rate, gross: r.pay.gross, bonus: periodPayTotals(r.pay.gross, staffBonuses, r.user.id, periodStartISO).bonus }, { label: periodLabel(period) }, shifts, {
+      storeName: getStoreProfile().storeName,
+      breaks: { paidHours: breaks.paidBreak, unpaidHours: breaks.unpaidBreak, note: paidBreakRuleNote(paidBreakRule) },
+    });
   };
   const handleExportCsv = () => {
     const csvRows = rows.map(r => ({
       employee: nameOf(r.user), hours: r.pay.hours.toFixed(2), rate: r.pay.rate.toFixed(2), gross: r.pay.gross.toFixed(2),
+      // THE SAME BREAK FIGURES AS THE STUB. The export had hours, rate and
+      // gross and nothing about breaks, so "why is this 6.92 and not 8.15"
+      // was unanswerable from the file too.
+      ...(() => {
+        const h = totalShiftHours(
+          entries.filter(e => e.userId === r.user.id && e.clockIn >= period.start && e.clockIn < period.end),
+          now, paidBreakRule,
+        );
+        return { paidBreakHours: h.paidBreak.toFixed(2), unpaidBreakHours: h.unpaidBreak.toFixed(2) };
+      })(),
       bonus: periodPayTotals(r.pay.gross, staffBonuses, r.user.id, periodStartISO).bonus.toFixed(2),
       total: periodPayTotals(r.pay.gross, staffBonuses, r.user.id, periodStartISO).total.toFixed(2),
       approved: r.approved ? 'yes' : 'no', paid: r.paid ? 'yes' : 'no',
@@ -1237,7 +1262,7 @@ const PayrollSummary: React.FC<{
   // period, so the payroll figure is explainable to staff rather than
   // asserted. Says nothing extra when no break time is involved.
   const periodBreakdown = totalShiftHours(
-    entries.filter(e => e.clockIn >= period.start && e.clockIn < period.end), now, paidBreakReasons,
+    entries.filter(e => e.clockIn >= period.start && e.clockIn < period.end), now, paidBreakRule,
   );
   const allApproved = rows.length > 0 && rows.every(r => r.approved || r.pay.hours <= 0);
 
@@ -1247,7 +1272,7 @@ const PayrollSummary: React.FC<{
   // reviewable change and a silent one. Approvals written before the setting
   // was captured say nothing — unknown is not the same as different.
   const settingChangedNote = rows
-    .map(r => paidBreakSettingNote(r.approved?.paidBreakReasons, paidBreakReasons, paidBreakReasonsUpdatedAt))
+    .map(r => paidBreakSettingNote(r.approved?.paidBreakReasons, paidBreakRule, paidBreakRuleUpdatedAt, r.approved?.paidBreakCapMinutes))
     .find(Boolean) || null;
 
   return (
@@ -1290,7 +1315,8 @@ const PayrollSummary: React.FC<{
       </p>
       {(periodBreakdown.paidBreak >= 0.005 || periodBreakdown.unpaidBreak >= 0.005) && (
         <p className="px-4 pt-1 text-xs text-slate-500 dark:text-slate-400">
-          This period: {shiftHoursLabel(periodBreakdown, paidBreakReasons)}. Staff punch every break either way — only the pay treatment differs.
+          This period: {shiftHoursLabel(periodBreakdown, paidBreakRule)}. Staff punch every break either way — only the pay treatment differs.
+          {' '}{paidBreakRuleNote(paidBreakRule)}
         </p>
       )}
 
@@ -1519,15 +1545,28 @@ const PayrollSummary: React.FC<{
                                     {isCorrectedEntry(e) && <CorrectedMarker entry={e} zone={zone} />}
                                   </td>
                                   {/* Named, so a paid lunch and an unpaid bank
-                                      run on the same shift are told apart. */}
+                                      run on the same shift are told apart —
+                                      and, with a cap set, so a lunch that was
+                                      only PARTLY paid does not read as fully
+                                      paid. A 90-minute lunch tagged plainly
+                                      "(paid)" with 60 of it deducted is the
+                                      screen that starts an argument on
+                                      payday. The split and the wording both
+                                      come from domain/timeclock.ts, so the
+                                      label cannot contradict the hours beside
+                                      it. */}
                                   <td className="py-1 pr-4">
-                                    {(e.breaks || []).length === 0 ? '—' : (e.breaks || []).map(b => (
-                                      <span key={b.id} className={`inline-block mr-1.5 ${isPaidBreak(b, paidBreakReasons) ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'}`}>
-                                        {b.reason ? breakReasonLabel(b.reason) : 'Break'}{isPaidBreak(b, paidBreakReasons) ? ' (paid)' : ''}
-                                      </span>
-                                    ))}
+                                    {(e.breaks || []).length === 0 ? '—' : breakSplit(e, now, paidBreakRule).map(s => {
+                                      const lab = breakPayLabel(s, paidBreakRule);
+                                      return (
+                                        <span key={s.id} title={lab.title || undefined}
+                                          className={`inline-block mr-1.5 ${lab.tone === 'paid' ? 'text-emerald-600 dark:text-emerald-400' : lab.tone === 'part' ? 'text-amber-600 dark:text-amber-400' : 'text-slate-500 dark:text-slate-400'}`}>
+                                          {s.reason ? breakReasonLabel(s.reason) : 'Break'}{lab.suffix}
+                                        </span>
+                                      );
+                                    })}
                                   </td>
-                                  <td className="py-1 text-right tabular-nums" title={shiftHoursLabel(shiftHours(e, now, paidBreakReasons), paidBreakReasons)}>{workedHours(e, now, paidBreakReasons).toFixed(2)}</td>
+                                  <td className="py-1 text-right tabular-nums" title={shiftHoursLabel(shiftHours(e, now, paidBreakRule), paidBreakRule)}>{workedHours(e, now, paidBreakRule).toFixed(2)}</td>
                                   {/* THE PENCIL, AFTER HOURS. This table was
                                       read-only: the shift whose clock-in is
                                       wrong is noticed HERE, and the only fix
@@ -1548,7 +1587,7 @@ const PayrollSummary: React.FC<{
                                           call site) — an overlap is an overlap
                                           whichever store or period it is on. */}
                                       <ShiftEditor entry={e} others={entries} now={now} zone={zone}
-                                        paidBreakReasons={paidBreakReasons}
+                                        paidBreakRule={paidBreakRule}
                                         onCancel={() => setEditingShift(null)}
                                         onSave={(edit, note) => { onEditShift(e.id, edit, note); setEditingShift(null); }} />
                                     </td>

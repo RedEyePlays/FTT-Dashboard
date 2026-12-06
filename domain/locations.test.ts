@@ -293,6 +293,9 @@ describe('WHAT EACH STAGE DID, AND DID NOT, CHANGE', () => {
       'components/StoreScopePicker.tsx', 'hooks/useReportScope.ts',
       'components/ReportsView.tsx', 'components/OwnerAnalytics.tsx',
       'components/Dashboard.tsx',
+      // The paid-break cap test pins that the per-store wage split and company
+      // payroll agree to the cent with a cap set, which means naming stores.
+      'domain/paidBreakCap.test.ts',
       // The shift editor NAMES the two fields it must never touch (a shift
       // belongs to the store it started at, for its whole life) — it reads
       // neither, and `shiftEditPreview` spreads the entry so both survive.

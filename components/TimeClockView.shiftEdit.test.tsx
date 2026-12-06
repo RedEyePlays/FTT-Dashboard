@@ -268,7 +268,7 @@ describe('the editor previews the new hours beside the old', () => {
       expect(unpaid.text()).toContain((plain - 0.5).toFixed(2));
     } finally { unpaid.unmount(); }
 
-    const paid = mount(view([withLunch], { canEditShifts: true, onEditShift: noop, paidBreakReasons: ['lunch'] }));
+    const paid = mount(view([withLunch], { canEditShifts: true, onEditShift: noop, paidBreakRule: { reasons: ['lunch'] } }));
     try {
       openSanchitsShifts(paid.host);
       click(pencils(paid.host)[0]);
