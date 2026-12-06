@@ -257,8 +257,28 @@ export interface AppSettings {
     // Staff still punch EVERY break either way, so the record is kept — only
     // the pay treatment differs, and it is decided per break by its reason.
     paidBreakReasons?: BreakReason[];
-    // When that list last changed. Only used to date the "figures
-    // recalculated" note on a pay period — the setting itself is the list.
+    /**
+     * A CEILING ON PAID BREAK TIME PER SHIFT, in minutes, across every paid
+     * reason (domain/timeclock.ts's PaidBreakPolicy).
+     *
+     * THE GAP IT CLOSES: `paidBreakMs` had no limit, so with lunch marked paid
+     * a 90-minute lunch was 90 paid minutes and two lunches in one shift were
+     * both paid in full. Nobody had to do anything wrong for that — it was
+     * what the setting above meant on its own.
+     *
+     * 0 OR UNSET MEANS NO CAP, which is today's behaviour exactly: every
+     * existing workspace is unchanged until an owner sets the number. It is
+     * NOT seeded in DEFAULT_SETTINGS — the figure is the owner's, and 30 lives
+     * in the Settings UI as the obvious value rather than in the maths.
+     *
+     * PER SHIFT, not per calendar day. A cap is a policy about one sitting,
+     * and somebody who clocks out and back in has genuinely worked two.
+     */
+    paidBreakCapMinutes?: number;
+    // When the paid-break setting last changed — the reason list OR the cap.
+    // Only used to date the "figures recalculated" note on a pay period; the
+    // setting itself is the list plus the cap. One date for one setting, so
+    // the note reads the same whichever half of it moved.
     paidBreakReasonsUpdatedAt?: number;
     /**
      * SHOP SHORTHAND FOR MODEL NAMES — "15pm" meaning "iPhone 15 Pro Max".

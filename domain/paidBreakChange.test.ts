@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { AppUser, TimeEntry, TimeBreak, PayPeriodApproval, PayPeriodPaid, BreakReason } from '../types';
 import {
   paidBreakChangeImpact, paidBreakChangeMessage, paidBreakChangeAudit,
-  paidBreakSettingNote, sameReasons,
+  paidBreakSettingNote, sameReasons, samePaidBreakRule,
 } from './paidBreakChange';
 import { payPeriodFor, paidKey, toISODate, PAY_PERIOD_DAYS, PAY_PERIOD_ANCHOR } from './timeclock';
 
@@ -120,6 +120,10 @@ describe('the change is recorded', () => {
     const impact = impactOf({ approvals: [approval('u2')], paid: [paidRecord('u3')] });
     expect(paidBreakChangeAudit([], ['lunch'], impact)).toEqual({
       before: [], after: ['lunch'],
+      // The CAP is in the payload too — a change to it decides what people are
+      // paid, and one that left no trace would be undiscoverable afterwards.
+      // Both zero here: a bare reason list means no cap, as it always did.
+      capMinutesBefore: 0, capMinutesAfter: 0,
       openPeriodsAffected: 1,
       approvedUnpaidPeriodsAffected: 1,
       paidPeriodsUnchanged: 1,
@@ -148,5 +152,117 @@ describe('the note on a period computed under a different setting', () => {
 
   it('still says so when the change was never dated', () => {
     expect(paidBreakSettingNote([], ['lunch'])).toBe('Paid-break setting changed since approval — figures recalculated.');
+  });
+});
+
+/* ======================================================================== *
+ * A CAP CHANGE JOINS THE SAME MACHINERY
+ * ======================================================================== */
+
+/**
+ * `sameReasons` gated every warning, note and audit entry in this module, so a
+ * cap change with an UNCHANGED reason list would have slipped straight through:
+ * no confirm, no audit, and no "figures recalculated" note on a period
+ * approved under the old cap. These pin that it cannot.
+ */
+describe('changing the CAP, with the reason list unchanged', () => {
+  // The three shifts carry a 30-minute lunch each. A 90-minute lunch is needed
+  // for a cap to bite, so this uses its own entries.
+  const longLunch: TimeEntry[] = users.map((u, i) =>
+    shift(`L${i}`, u.id, dayInPeriod + i * 24 * H, 8, [brk(dayInPeriod + i * 24 * H + 3 * H, 90, 'lunch')]));
+
+  const capImpact = (over: Partial<Parameters<typeof paidBreakChangeImpact>[0]> = {}) =>
+    paidBreakChangeImpact({
+      entries: longLunch, users, approvals: [], paid: [],
+      before: { reasons: ['lunch'] },
+      after: { reasons: ['lunch'], capMinutes: 30 },
+      now: NOW, ...over,
+    });
+
+  it('IS NOT SILENT — the impact is computed and split by state', () => {
+    const impact = capImpact({ approvals: [approval('u2')], paid: [paidRecord('u3')] });
+    expect(impact.open.map(p => p.userId)).toEqual(['u1']);
+    expect(impact.approvedUnpaid.map(p => p.userId)).toEqual(['u2']);
+    expect(impact.paidUnaffected.map(p => p.userId)).toEqual(['u3']);
+    // Each loses the hour beyond the cap.
+    expect(impact.open[0].hoursBefore).toBe(8);
+    expect(impact.open[0].hoursAfter).toBe(7);
+    expect(impact.open[0].grossBefore).toBe(160);
+    expect(impact.open[0].grossAfter).toBe(140);
+  });
+
+  it('the equality check now compares reasons AND cap', () => {
+    expect(samePaidBreakRule(['lunch'], ['lunch'])).toBe(true);
+    expect(samePaidBreakRule(['lunch'], { reasons: ['lunch'] })).toBe(true);
+    expect(samePaidBreakRule(['lunch'], { reasons: ['lunch'], capMinutes: 0 })).toBe(true);
+    // THE CASE sameReasons could not see.
+    expect(sameReasons(['lunch'], ['lunch'])).toBe(true);
+    expect(samePaidBreakRule(['lunch'], { reasons: ['lunch'], capMinutes: 30 })).toBe(false);
+    expect(samePaidBreakRule({ reasons: ['lunch'], capMinutes: 30 }, { reasons: ['lunch'], capMinutes: 45 })).toBe(false);
+    // Order still does not matter, and neither does the form.
+    expect(samePaidBreakRule({ reasons: ['bank', 'lunch'], capMinutes: 30 }, { reasons: ['lunch', 'bank'], capMinutes: 30 })).toBe(true);
+  });
+
+  it('an unchanged policy still reports nothing at all', () => {
+    const none = capImpact({ before: { reasons: ['lunch'], capMinutes: 30 }, after: { reasons: ['lunch'], capMinutes: 30 } });
+    expect(none).toEqual({ open: [], approvedUnpaid: [], paidUnaffected: [] });
+  });
+
+  it('A PAID PERIOD IS REPORTED, NEVER RESTATED', () => {
+    const impact = capImpact({ paid: [paidRecord('u1')] });
+    expect(impact.paidUnaffected.map(p => p.userId)).toEqual(['u1']);
+    expect(impact.open.map(p => p.userId)).toEqual(['u2', 'u3']);
+    // The message says so in as many words, as it always has.
+    expect(paidBreakChangeMessage(impact)).toContain('Periods already paid are unchanged.');
+  });
+
+  it('the confirm NAMES the cap change, so the owner reads what moved', () => {
+    const impact = capImpact();
+    const msg = paidBreakChangeMessage(impact, {
+      before: { reasons: ['lunch'] }, after: { reasons: ['lunch'], capMinutes: 30 },
+    });
+    expect(msg).toContain('no cap → 30 minutes');
+    expect(msg).toContain('3 open periods');
+    // Removing a cap reads the other way round.
+    expect(paidBreakChangeMessage(impact, {
+      before: { reasons: ['lunch'], capMinutes: 30 }, after: { reasons: ['lunch'] },
+    })).toContain('capped at 30 minutes → no cap');
+    // And a reason-only change says nothing about a cap.
+    expect(paidBreakChangeMessage(impact, { before: [], after: ['lunch'] })).not.toContain('cap');
+  });
+
+  it('the audit entry records the cap either side', () => {
+    const audit = paidBreakChangeAudit(
+      { reasons: ['lunch'] }, { reasons: ['lunch'], capMinutes: 30 }, capImpact(),
+    );
+    expect(audit).toMatchObject({
+      before: ['lunch'], after: ['lunch'],
+      capMinutesBefore: 0, capMinutesAfter: 30,
+      openPeriodsAffected: 3,
+    });
+  });
+});
+
+describe('the "figures recalculated" note fires for a CAP change too', () => {
+  const CHANGED = Date.UTC(2026, 11, 1, 12, 0, 0);
+
+  it('an approval computed under no cap, now capped', () => {
+    expect(paidBreakSettingNote(['lunch'], { reasons: ['lunch'], capMinutes: 30 }, CHANGED, undefined))
+      .toMatch(/^Paid-break setting changed on .+ — figures recalculated\.$/);
+  });
+
+  it('an approval computed under one cap, now another', () => {
+    expect(paidBreakSettingNote(['lunch'], { reasons: ['lunch'], capMinutes: 45 }, CHANGED, 30)).toBeTruthy();
+  });
+
+  it('SAYS NOTHING when the cap and the reasons both still match', () => {
+    expect(paidBreakSettingNote(['lunch'], { reasons: ['lunch'], capMinutes: 30 }, CHANGED, 30)).toBeNull();
+    // An approval from before the cap existed, with no cap set now: the same
+    // setting, so nothing to say.
+    expect(paidBreakSettingNote(['lunch'], { reasons: ['lunch'] }, CHANGED, undefined)).toBeNull();
+  });
+
+  it('still says nothing for an approval written before the setting was captured', () => {
+    expect(paidBreakSettingNote(undefined, { reasons: ['lunch'], capMinutes: 30 }, CHANGED, undefined)).toBeNull();
   });
 });

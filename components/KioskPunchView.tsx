@@ -7,7 +7,7 @@ import {
   initialPinAttempts, PinAttemptState, pinCooldownActive, registerFailedPin, pinErrorMessage,
   KioskStore, KIOSK_NOT_SET_MESSAGE,
 } from '../domain/kiosk';
-import { BREAK_REASONS, breakReasonLabel, PaidBreakReasons } from '../domain/timeclock';
+import { BREAK_REASONS, breakReasonLabel, PaidBreakRule, paidBreakReasonsOf, paidBreakCapOf, capLabel } from '../domain/timeclock';
 import { verifyPin, KIOSK_PIN_LENGTH } from '../domain/pin';
 import { useConnectionStatus } from '../hooks/useConnectionStatus';
 
@@ -26,7 +26,7 @@ import { useConnectionStatus } from '../hooks/useConnectionStatus';
 interface Props {
   staff: KioskStaff[];
   entries: TimeEntry[];
-  paidBreakReasons?: PaidBreakReasons;
+  paidBreakRule?: PaidBreakRule;
   shopName?: string;
   /**
    * WHICH STORE THIS IPAD IS (multi-store stage 3, domain/kiosk.ts's
@@ -70,7 +70,7 @@ const fmtTime = (ms: number) =>
   new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
 export const KioskPunchView: React.FC<Props> = ({
-  staff, entries, paidBreakReasons = [], shopName, store, onClockIn, onClockOut, onStartBreak, onEndBreak, onSignOut,
+  staff, entries, paidBreakRule = [], shopName, store, onClockIn, onClockOut, onStartBreak, onEndBreak, onSignOut,
 }) => {
   const [step, setStep] = useState<Step>('names');
   const [person, setPerson] = useState<KioskStaff | null>(null);
@@ -94,8 +94,8 @@ export const KioskPunchView: React.FC<Props> = ({
 
   const roster = useMemo(() => punchRoster(staff), [staff]);
   const state: PunchState | null = useMemo(
-    () => (person ? punchStateFor(person.uid, entries, now, paidBreakReasons) : null),
-    [person, entries, now, paidBreakReasons],
+    () => (person ? punchStateFor(person.uid, entries, now, paidBreakRule) : null),
+    [person, entries, now, paidBreakRule],
   );
 
   // NEVER leave a person's screen up: any completed punch, and any idle
@@ -260,7 +260,7 @@ export const KioskPunchView: React.FC<Props> = ({
             ) : (
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
                 {roster.map(p => {
-                  const st = punchStateFor(p.uid, entries, now, paidBreakReasons);
+                  const st = punchStateFor(p.uid, entries, now, paidBreakRule);
                   return (
                     <button key={p.uid} onClick={() => pickPerson(p)}
                       className={`${tile} bg-white/10 hover:bg-white/20 border border-white/10 px-4 py-6 sm:py-8 text-lg sm:text-xl flex flex-col items-center gap-2`}>
@@ -357,7 +357,16 @@ export const KioskPunchView: React.FC<Props> = ({
                 <button key={r.id} onClick={() => commitBreak(r.id)} disabled={busy}
                   className={`${tile} bg-white/10 hover:bg-white/20 disabled:opacity-50 px-4 py-6 text-lg`}>
                   {r.label}
-                  {paidBreakReasons.includes(r.id) && <span className="block text-xs font-medium text-emerald-300 mt-1">paid</span>}
+                  {/* "paid" ALONE WOULD NOW OVERSELL IT. With a cap set, the
+                      shop pays the first N minutes of break in a shift, not
+                      every minute of this one — and the person tapping this
+                      button is deciding whether to step out, so the promise
+                      on it has to be the real one. */}
+                  {paidBreakReasonsOf(paidBreakRule).includes(r.id) && (
+                    <span className="block text-xs font-medium text-emerald-300 mt-1">
+                      {paidBreakCapOf(paidBreakRule) > 0 ? `paid · first ${capLabel(paidBreakCapOf(paidBreakRule))}` : 'paid'}
+                    </span>
+                  )}
                 </button>
               ))}
             </div>

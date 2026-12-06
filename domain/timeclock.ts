@@ -125,28 +125,141 @@ export const totalBreakMs = (e: TimeEntry, now: number): number => {
 export type PaidBreakReasons = readonly BreakReason[];
 
 /**
- * Is this ONE break paid?
+ * HOW MUCH BREAK TIME THE SHOP PAYS FOR, as one value.
+ *
+ * `reasons` is unchanged: which break kinds are paid at all, decided per break
+ * by its own reason. `capMinutes` is new: a ceiling on TOTAL paid break time
+ * per shift, across every paid reason.
+ *
+ * THE GAP THIS CLOSES. `paidBreakMs` summed every paid break with no limit, so
+ * with lunch marked paid a 90-minute lunch was 90 paid minutes, and two
+ * lunches in one shift were both paid in full. Nobody had to do anything wrong
+ * for that to happen — it was what the setting meant.
+ *
+ * 0 OR ABSENT MEANS NO CAP, which is today's behaviour exactly. Every existing
+ * workspace is unchanged until an owner sets the number, and the number is
+ * theirs to set — there is no 30 hardcoded in this file.
+ *
+ * ONE NUMBER, NOT A PER-REASON TABLE. The shop pays for lunch and the owner
+ * asked for one limit.
+ */
+export interface PaidBreakPolicy {
+  reasons: PaidBreakReasons;
+  /** Minutes of paid break per shift. 0 or absent = no cap. */
+  capMinutes?: number;
+}
+
+/**
+ * Either form. A BARE REASON LIST MEANS NO CAP — which is what a list has
+ * always meant, so every existing call site and every test that passes
+ * `['lunch']` keeps its exact behaviour. App code passes the policy; see
+ * domain/paidBreakCap.test.ts's source scan, which refuses a bare list
+ * anywhere the cap could be silently dropped.
+ */
+export type PaidBreakRule = PaidBreakReasons | PaidBreakPolicy;
+
+/** The policy in full, whichever form it arrived in. */
+export const paidBreakPolicyOf = (rule: PaidBreakRule | undefined): { reasons: PaidBreakReasons; capMinutes: number } => {
+  if (!rule) return { reasons: [], capMinutes: 0 };
+  if (Array.isArray(rule)) return { reasons: rule, capMinutes: 0 };
+  const p = rule as PaidBreakPolicy;
+  return { reasons: p.reasons || [], capMinutes: Math.max(0, p.capMinutes || 0) };
+};
+
+/** The reasons alone, for the labelling and comparison paths that want them. */
+export const paidBreakReasonsOf = (rule: PaidBreakRule | undefined): PaidBreakReasons =>
+  paidBreakPolicyOf(rule).reasons;
+
+/** The cap alone, in minutes; 0 means none. */
+export const paidBreakCapOf = (rule: PaidBreakRule | undefined): number =>
+  paidBreakPolicyOf(rule).capMinutes;
+
+/**
+ * Is this ONE break paid AT ALL — i.e. is its reason one the shop pays for?
  *
  * A break with NO reason recorded is UNPAID — deliberately the safe default,
  * and exactly today's behaviour. Treating an unlabelled break as paid would
  * silently start paying for time the shop never agreed to pay for, and
  * historical entries (written before reasons were captured) carry no reason
  * at all.
+ *
+ * STILL A BOOLEAN, AND STILL ABOUT THE REASON. A cap can leave a paid break
+ * PARTLY paid, which this cannot express and is not asked to: for the ms maths
+ * use `breakSplit`, and for a label use `breakPayLabel`. What this answers is
+ * "does the shop pay for this kind of break", which the cap does not change.
  */
-export const isPaidBreak = (b: TimeBreak, paidReasons: PaidBreakReasons = []): boolean =>
-  !!b.reason && paidReasons.includes(b.reason);
+export const isPaidBreak = (b: TimeBreak, rule: PaidBreakRule = []): boolean =>
+  !!b.reason && paidBreakReasonsOf(rule).includes(b.reason);
+
+/** One break's paid / unpaid split. `paidMs + unpaidMs === totalMs`, always. */
+export interface BreakSplit {
+  id: string;
+  reason?: BreakReason;
+  totalMs: number;
+  paidMs: number;
+  unpaidMs: number;
+  /** True when this break's reason is paid but the cap cut it short. */
+  capped: boolean;
+}
+
+/**
+ * EVERY BREAK'S PAID/UNPAID SPLIT — the one place that knows about the cap.
+ *
+ * `paidBreakMs` and `unpaidBreakMs` are both sums of this, so
+ * `paidBreakMs + unpaidBreakMs === total break ms` holds BY CONSTRUCTION
+ * rather than by two functions happening to agree. That matters: `workedMs`
+ * deducts the unpaid figure, so capped time vanishing instead of moving to
+ * unpaid would overpay on every shift, silently, and the three-way breakdown
+ * on a pay stub would stop adding up.
+ *
+ * CHRONOLOGICAL FILL — earliest break first, until the allowance is spent.
+ * With two paid breaks and a 30-minute cap something has to decide which
+ * minutes are paid, and the answer has to be explainable to the person being
+ * paid. "The first half hour of break in the shift" is explainable; longest-
+ * first or pro-rata give a different answer for the same punches and nobody
+ * could reconstruct either from their own timesheet.
+ *
+ * A RUNNING BREAK grows with `now` (via `breakMs`/`shiftEnd`), so its paid
+ * portion climbs to the cap and then stops while the unpaid portion starts —
+ * no jump when the break is finally ended.
+ *
+ * Breaks whose reason is not paid never consume the allowance: they are
+ * unpaid in full and outside the cap entirely.
+ */
+export const breakSplit = (e: TimeEntry, now: number, rule: PaidBreakRule = []): BreakSplit[] => {
+  const { reasons, capMinutes } = paidBreakPolicyOf(rule);
+  const end = shiftEnd(e, now);
+  const capMs = capMinutes > 0 ? capMinutes * MINUTE_MS : Infinity;
+  // Sorted for the FILL ORDER only; the returned list follows the entry's own
+  // order so a caller rendering breaks in sequence is unaffected.
+  const order = [...(e.breaks || [])]
+    .map((b, i) => ({ b, i }))
+    .sort((x, y) => (nn(x.b.start) - nn(y.b.start)) || (x.i - y.i));
+
+  let allowance = capMs;
+  const byId = new Map<string, BreakSplit>();
+  for (const { b } of order) {
+    const totalMs = breakMs(b, end);
+    if (!isPaidBreak(b, reasons)) {
+      byId.set(b.id, { id: b.id, reason: b.reason, totalMs, paidMs: 0, unpaidMs: totalMs, capped: false });
+      continue;
+    }
+    const paidMs = Math.min(totalMs, Math.max(0, allowance));
+    allowance -= paidMs;
+    byId.set(b.id, {
+      id: b.id, reason: b.reason, totalMs, paidMs, unpaidMs: totalMs - paidMs, capped: paidMs < totalMs,
+    });
+  }
+  return (e.breaks || []).map(b => byId.get(b.id)!).filter(Boolean);
+};
 
 /** Break ms that DOES count toward pay (the shop pays through these). */
-export const paidBreakMs = (e: TimeEntry, now: number, paidReasons: PaidBreakReasons = []): number => {
-  const end = shiftEnd(e, now);
-  return (e.breaks || []).reduce((sum, b) => sum + (isPaidBreak(b, paidReasons) ? breakMs(b, end) : 0), 0);
-};
+export const paidBreakMs = (e: TimeEntry, now: number, rule: PaidBreakRule = []): number =>
+  breakSplit(e, now, rule).reduce((sum, s) => sum + s.paidMs, 0);
 
-/** Break ms deducted from pay — everything not covered by `paidReasons`. */
-export const unpaidBreakMs = (e: TimeEntry, now: number, paidReasons: PaidBreakReasons = []): number => {
-  const end = shiftEnd(e, now);
-  return (e.breaks || []).reduce((sum, b) => sum + (isPaidBreak(b, paidReasons) ? 0 : breakMs(b, end)), 0);
-};
+/** Break ms deducted from pay — everything the policy does not pay for. */
+export const unpaidBreakMs = (e: TimeEntry, now: number, rule: PaidBreakRule = []): number =>
+  breakSplit(e, now, rule).reduce((sum, s) => sum + s.unpaidMs, 0);
 
 /**
  * Paid worked ms for a shift = (end − clock-in) − UNPAID breaks, never
@@ -158,13 +271,13 @@ export const unpaidBreakMs = (e: TimeEntry, now: number, paidReasons: PaidBreakR
  * the one switch, in the one helper, rather than a rule re-derived at a dozen
  * call sites.
  */
-export const workedMs = (e: TimeEntry, now: number, paidReasons: PaidBreakReasons = []): number => {
+export const workedMs = (e: TimeEntry, now: number, rule: PaidBreakRule = []): number => {
   const gross = Math.max(0, shiftEnd(e, now) - nn(e.clockIn));
-  return Math.max(0, gross - unpaidBreakMs(e, now, paidReasons));
+  return Math.max(0, gross - unpaidBreakMs(e, now, rule));
 };
 
-export const workedHours = (e: TimeEntry, now: number, paidReasons: PaidBreakReasons = []): number =>
-  msToHours(workedMs(e, now, paidReasons));
+export const workedHours = (e: TimeEntry, now: number, rule: PaidBreakRule = []): number =>
+  msToHours(workedMs(e, now, rule));
 
 export interface ShiftHours {
   /** Hours actually paid — includes any paid break time. */
@@ -181,17 +294,25 @@ export interface ShiftHours {
  * unpaid)". Derived from the same helpers as the pay itself, so the
  * explanation can never disagree with the number.
  */
-export const shiftHours = (e: TimeEntry, now: number, paidReasons: PaidBreakReasons = []): ShiftHours => ({
-  worked: msToHours(workedMs(e, now, paidReasons)),
-  paidBreak: msToHours(paidBreakMs(e, now, paidReasons)),
-  unpaidBreak: msToHours(unpaidBreakMs(e, now, paidReasons)),
-});
+export const shiftHours = (e: TimeEntry, now: number, rule: PaidBreakRule = []): ShiftHours => {
+  // ONE PASS of the split, so the three figures cannot disagree with each
+  // other or with the pay: `worked` deducts exactly the `unpaidBreak` reported
+  // beside it.
+  const split = breakSplit(e, now, rule);
+  const unpaid = split.reduce((sum, b) => sum + b.unpaidMs, 0);
+  const gross = Math.max(0, shiftEnd(e, now) - nn(e.clockIn));
+  return {
+    worked: msToHours(Math.max(0, gross - unpaid)),
+    paidBreak: msToHours(split.reduce((sum, b) => sum + b.paidMs, 0)),
+    unpaidBreak: msToHours(unpaid),
+  };
+};
 
 /** Sum the same breakdown over many shifts — the pay-summary line. */
 export const totalShiftHours = (
-  entries: TimeEntry[], now: number, paidReasons: PaidBreakReasons = [],
+  entries: TimeEntry[], now: number, rule: PaidBreakRule = [],
 ): ShiftHours => entries.reduce<ShiftHours>((acc, e) => {
-  const h = shiftHours(e, now, paidReasons);
+  const h = shiftHours(e, now, rule);
   return {
     worked: acc.worked + h.worked,
     paidBreak: acc.paidBreak + h.paidBreak,
@@ -204,15 +325,80 @@ export const totalShiftHours = (
  * used by the payroll screen and the printed summary alike. Says nothing
  * extra when there are no breaks, so an ordinary shift reads as it always did.
  */
-export const shiftHoursLabel = (h: ShiftHours, paidReasons: PaidBreakReasons = []): string => {
+export const shiftHoursLabel = (h: ShiftHours, rule: PaidBreakRule = []): string => {
   const base = `${round2(h.worked).toFixed(2)} hrs`;
   const parts: string[] = [];
   if (h.paidBreak >= 0.005) {
-    const names = paidReasons.map(r => breakReasonLabel(r).toLowerCase()).join(' / ');
+    const names = paidBreakReasonsOf(rule).map(r => breakReasonLabel(r).toLowerCase()).join(' / ');
     parts.push(`incl. ${round2(h.paidBreak).toFixed(2)} hrs paid${names ? ` ${names}` : ''}`);
   }
   if (h.unpaidBreak >= 0.005) parts.push(`${round2(h.unpaidBreak).toFixed(2)} hrs unpaid`);
   return parts.length ? `${base} (${parts.join(', ')})` : base;
+};
+
+/** "30 minutes" / "1 h 30 m" — a cap, in the words it was set in. */
+export const capLabel = (minutes: number): string => {
+  const m = Math.max(0, Math.round(minutes));
+  if (m === 0) return 'no cap';
+  if (m < 60) return `${m} minute${m === 1 ? '' : 's'}`;
+  const h = Math.floor(m / 60);
+  const rem = m % 60;
+  return rem ? `${h} h ${rem} m` : `${h} hour${h === 1 ? '' : 's'}`;
+};
+
+/**
+ * ONE SENTENCE ON HOW BREAKS ARE PAID, for the payroll explainer and Settings.
+ *
+ * It has to mention the cap once one is set, because "we pay through lunch" and
+ * "we pay the first half hour of lunch" are different promises and the screen
+ * was only able to say the first.
+ */
+export const paidBreakRuleNote = (rule: PaidBreakRule = []): string => {
+  const { reasons, capMinutes } = paidBreakPolicyOf(rule);
+  if (reasons.length === 0) return 'Every break is deducted from paid hours.';
+  const names = reasons.map(r => breakReasonLabel(r).toLowerCase()).join(' / ');
+  return capMinutes > 0
+    ? `Paid through ${names}, up to ${capLabel(capMinutes)} per shift — break time beyond that is unpaid.`
+    : `Paid through ${names}, with no limit per shift.`;
+};
+
+/** How ONE break's pay treatment reads on screen. */
+export interface BreakPayLabel {
+  /** Appended after the reason, e.g. " (paid)". '' when there is nothing to add. */
+  suffix: string;
+  /** The full explanation, for a tooltip. '' when the suffix says it all. */
+  title: string;
+  /** Styling hint: fully paid, partly paid, or not paid at all. */
+  tone: 'paid' | 'part' | 'unpaid';
+}
+
+/**
+ * WHY A CAPPED BREAK MUST NOT JUST SAY "(paid)".
+ *
+ * The time-clock table and the kiosk both labelled a break paid purely from
+ * its reason. With a cap, a 90-minute lunch tagged plainly "paid" when 60
+ * minutes of it was deducted is the screen that starts an argument on payday —
+ * and the employee is right to ask, because the label contradicts the number
+ * beside it.
+ */
+export const breakPayLabel = (s: BreakSplit, rule: PaidBreakRule = []): BreakPayLabel => {
+  const cap = paidBreakCapOf(rule);
+  const mins = (ms: number) => Math.round(ms / MINUTE_MS);
+  if (s.paidMs <= 0) {
+    // Either the reason is not paid at all, or the cap was already spent.
+    if (!s.capped) return { suffix: '', title: '', tone: 'unpaid' };
+    return {
+      suffix: ' (not paid — cap)',
+      title: `The ${capLabel(cap)} of paid break for this shift was already used, so none of this break is paid.`,
+      tone: 'unpaid',
+    };
+  }
+  if (!s.capped) return { suffix: ' (paid)', title: '', tone: 'paid' };
+  return {
+    suffix: ` (${mins(s.paidMs)}m paid)`,
+    title: `${mins(s.paidMs)} of ${mins(s.totalMs)} minutes are paid — this shift's paid break is capped at ${capLabel(cap)}.`,
+    tone: 'part',
+  };
 };
 
 // --- Date / pay-period math -------------------------------------------------
@@ -335,11 +521,11 @@ export const hoursInRange = (
   startMs: number,
   endMs: number,
   now: number,
-  paidReasons: PaidBreakReasons = [],
+  rule: PaidBreakRule = [],
 ): number => {
   const ms = entries
     .filter(e => e.userId === userId && nn(e.clockIn) >= startMs && nn(e.clockIn) < endMs)
-    .reduce((sum, e) => sum + workedMs(e, now, paidReasons), 0);
+    .reduce((sum, e) => sum + workedMs(e, now, rule), 0);
   return msToHours(ms);
 };
 
@@ -782,12 +968,12 @@ export const periodPayFor = (
   rate: number | undefined,
   period: PayPeriod,
   now: number,
-  paidReasons: PaidBreakReasons = [],
+  rule: PaidBreakRule = [],
   rateAt?: RateAt,
 ): PeriodPay => {
   const inPeriod = entriesInRange(entries, userId, period.start, period.end);
-  const hours = round2(hoursInRange(entries, userId, period.start, period.end, now, paidReasons));
-  const breakdown = totalShiftHours(inPeriod, now, paidReasons);
+  const hours = round2(hoursInRange(entries, userId, period.start, period.end, now, rule));
+  const breakdown = totalShiftHours(inPeriod, now, rule);
   const base = {
     userId, hours,
     paidBreakHours: round2(breakdown.paidBreak),
@@ -796,7 +982,7 @@ export const periodPayFor = (
   if (!rateAt) return { ...base, rate: nn(rate), gross: grossPay(hours, rate) };
 
   const segments = segmentShifts(
-    inPeriod.map(e => ({ clockIn: e.clockIn, hours: workedHours(e, now, paidReasons) })),
+    inPeriod.map(e => ({ clockIn: e.clockIn, hours: workedHours(e, now, rule) })),
     rateAt,
   );
   return {
@@ -856,9 +1042,9 @@ export const isLongShift = (
   e: TimeEntry,
   now: number,
   thresholdHours: number,
-  paidReasons: PaidBreakReasons = [],
+  rule: PaidBreakRule = [],
 ): boolean =>
-  thresholdHours > 0 && workedHours(e, now, paidReasons) > thresholdHours;
+  thresholdHours > 0 && workedHours(e, now, rule) > thresholdHours;
 
 /**
  * Everything the payroll review screen needs to flag BEFORE payout: missed
@@ -874,7 +1060,7 @@ export const payrollFlagsFor = (
   // Both optional and both defaulting to today's behaviour, so every existing
   // caller keeps working unchanged: no paid-break reasons, and the standard
   // long-shift threshold.
-  paidReasons: PaidBreakReasons = [],
+  rule: PaidBreakRule = [],
   longShiftHours: number = DEFAULT_LONG_SHIFT_HOURS,
 ): PayrollFlags => {
   const inPeriod = entries.filter(e => e.clockIn != null && e.clockIn >= period.start && e.clockIn < period.end);
@@ -888,7 +1074,7 @@ export const payrollFlagsFor = (
     missedClockOuts: inPeriod.filter(e => isMissedClockOut(e, now)),
     correctedEntries: inPeriod.filter(isCorrectedEntry),
     noRateUsers: users.filter(u => noRateUserIds.has(u.id)),
-    longShifts: inPeriod.filter(e => isLongShift(e, now, longShiftHours, paidReasons)),
+    longShifts: inPeriod.filter(e => isLongShift(e, now, longShiftHours, rule)),
   };
 };
 
@@ -924,7 +1110,7 @@ export const payrollDue = (
   now: number,
   days: number = PAY_PERIOD_DAYS,
   anchorISO: string = PAY_PERIOD_ANCHOR,
-  paidReasons: PaidBreakReasons = [],
+  rule: PaidBreakRule = [],
   // Prices each shift at the rate in force on its clock-in date. Supplied by
   // the caller (domain/payRates.ts's rateAtFor) rather than derived here, so
   // this module stays free of AppUser's rate-history shape.
@@ -938,7 +1124,7 @@ export const payrollDue = (
   let employeeCount = 0;
   let totalGross = 0;
   for (const u of active) {
-    const pay = periodPayFor(entries, u.id, u.hourlyRate, lastEnded, now, paidReasons, rateAtOf?.(u));
+    const pay = periodPayFor(entries, u.id, u.hourlyRate, lastEnded, now, rule, rateAtOf?.(u));
     if (pay.hours <= 0) continue;
     if (paidIds.has(paidKey(u.id, toISODate(lastEnded.start)))) continue;
     employeeCount++;

@@ -1699,6 +1699,17 @@ export interface PayPeriodApproval {
   // rather than guessed: approvals written before this field existed leave it
   // undefined, which means unknown, and no claim is made about them.
   paidBreakReasons?: BreakReason[];
+  /**
+   * The paid-break CAP in force when these figures were computed, in minutes;
+   * 0 or absent means no cap was set. Snapshotted for the same reason as the
+   * reason list beside it: a later change to the cap retroactively changes
+   * what every unapproved shift is worth, and "approved under a different
+   * setting" has to be DETECTABLE on the period rather than guessed.
+   *
+   * Absent on every approval written before the cap existed, which reads as
+   * no cap — and that is the truth, because there was none.
+   */
+  paidBreakCapMinutes?: number;
   // Same three as PayPeriodPaid — see its comments.
   payGroup?: PayGroup;
   periodKind?: 'regular' | 'catchup' | 'folded';

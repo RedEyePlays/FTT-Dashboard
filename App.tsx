@@ -56,7 +56,7 @@ import { isCostEntry, isCostEntryField, costAccessFor } from './domain/costVisib
 import { dbErrorHeading, sectionUnavailableNotice } from './domain/subscriptionAccess';
 import { TechScreen, techScreenFor } from './domain/techShell';
 import { floorFor, buildBelowFloorSaleAudit, targetBelowFloor, TARGET_BELOW_FLOOR_NOTE, belowFloorSales } from './domain/priceFloor';
-import { paidBreakChangeImpact, paidBreakChangeMessage, paidBreakChangeAudit, sameReasons } from './domain/paidBreakChange';
+import { paidBreakChangeImpact, paidBreakChangeMessage, paidBreakChangeAudit, samePaidBreakRule } from './domain/paidBreakChange';
 import { buildKioskClockIn, buildKioskClockOut, buildKioskStartBreak, buildKioskEndBreak, validateKioskWrite } from './domain/kiosk';
 import { markTicketDeviceSold } from './domain/repairVisibility';
 import { MergePlan, resolveCustomerForDraft, CustomerDraft } from './domain/customers';
@@ -123,7 +123,7 @@ const CloseDrawerModal = lazy(() => import('./components/CloseDrawerModal').then
 const CorrectFloatModal = lazy(() => import('./components/CorrectFloatModal').then(m => ({ default: m.CorrectFloatModal })));
 import {
   openEntryFor, isOnBreak, periodPayFor, paidKey, toISODate, PayPeriod, correctClockOut, isValidClockOutCorrection,
-  payrollDue, PAY_CYCLE_DAYS, payPeriodFor, isPayrollStaff,
+  payrollDue, PAY_CYCLE_DAYS, payPeriodFor, isPayrollStaff, PaidBreakPolicy,
   ShiftEdit, applyShiftEdit, isValidShiftEdit, periodLockFor, PERIOD_LOCK_WARNING,
 } from './domain/timeclock';
 import { rateAtFor, applyRateChange, rateChangeAllowed, RATE_IN_PAID_PERIOD_MESSAGE } from './domain/payRates';
@@ -696,13 +696,29 @@ const App: React.FC = () => {
   // unclaimed repairs). Derived from live data already in memory.
   const alerts = useMemo(() => buildAlerts({ inventory: data, repairs, now: Date.now(), agingDays: settings.operations.agingInventoryDays }), [data, repairs, settings.operations.agingInventoryDays]);
 
+  /**
+   * THE PAID-BREAK POLICY, DERIVED ONCE.
+   *
+   * Which break reasons are paid, and the ceiling on paid break time per
+   * shift. Every screen, the kiosk, the pay stub, the CSV, the per-store wage
+   * split and the payroll figures take THIS value — the cap lives in
+   * domain/timeclock.ts's helpers, so it lands everywhere at once. Handing one
+   * caller the reason list and another the whole policy is how store-level
+   * profit and company payroll would come to disagree by exactly the capped
+   * minutes.
+   */
+  const paidBreakRule = useMemo<PaidBreakPolicy>(() => ({
+    reasons: settings.operations.paidBreakReasons || [],
+    capMinutes: settings.operations.paidBreakCapMinutes || 0,
+  }), [settings.operations.paidBreakReasons, settings.operations.paidBreakCapMinutes]);
+
   // Dashboard "payroll due" nudge — most-recently-ended pay period with
   // unpaid worked hours, using the owner's configured cycle/anchor. Only
   // meaningful once timeEntries/payPeriods are loaded (enableExtendedData is
   // triggered for owner/manager on Dashboard visit — see the effect above).
   const dashboardPayrollDue = useMemo(
-    () => payrollDue(timeEntries, workspaceUsers, payPeriods, Date.now(), PAY_CYCLE_DAYS[settings.payroll.cycle], settings.payroll.anchorISO, settings.operations.paidBreakReasons, rateAtFor),
-    [timeEntries, workspaceUsers, payPeriods, settings.payroll.cycle, settings.payroll.anchorISO, settings.operations.paidBreakReasons],
+    () => payrollDue(timeEntries, workspaceUsers, payPeriods, Date.now(), PAY_CYCLE_DAYS[settings.payroll.cycle], settings.payroll.anchorISO, paidBreakRule, rateAtFor),
+    [timeEntries, workspaceUsers, payPeriods, settings.payroll.cycle, settings.payroll.anchorISO, paidBreakRule],
   );
 
   // Keeps crash reports (services/errorReporting.ts) tagged with where the
@@ -884,20 +900,20 @@ const App: React.FC = () => {
   // not been paid yet. Already-paid periods carry a snapshot and are safe, but
   // the owner must be told the real number before the change lands — so this
   // computes it rather than asserting a sentence.
-  const paidBreakImpactOf = (after: BreakReason[]) => paidBreakChangeImpact({
+  const paidBreakImpactOf = (after: PaidBreakPolicy) => paidBreakChangeImpact({
     entries: timeEntries,
     users: workspaceUsers,
     approvals: payPeriodApprovals,
     paid: payPeriods,
-    before: settings.operations.paidBreakReasons || [],
+    before: paidBreakRule,
     after,
     now: Date.now(),
     days: PAY_CYCLE_DAYS[settings.payroll.cycle],
     anchorISO: settings.payroll.anchorISO,
   });
 
-  const confirmPaidBreakChange = (after: BreakReason[]): boolean =>
-    window.confirm(paidBreakChangeMessage(paidBreakImpactOf(after)));
+  const confirmPaidBreakChange = (after: PaidBreakPolicy): boolean =>
+    window.confirm(paidBreakChangeMessage(paidBreakImpactOf(after), { before: paidBreakRule, after }));
 
   // Persist owner settings to Firestore, and mirror the few values that other
   // components read from localStorage (POS tax rate, default label template).
@@ -909,14 +925,20 @@ const App: React.FC = () => {
     // A paid-break change rewrites hours for every unpaid period, so it gets
     // its own audit entry — old reasons, new reasons, and how many periods
     // recalculated — instead of hiding inside "Settings updated: operations".
-    const breaksBefore = settings.operations.paidBreakReasons || [];
-    const breaksAfter = next.operations.paidBreakReasons || [];
+    // THE GATE IS THE WHOLE POLICY, not just the reason list: a cap change
+    // with an unchanged list would otherwise have slipped through with no
+    // audit entry at all (domain/paidBreakChange.ts's samePaidBreakRule).
+    const breaksBefore: PaidBreakPolicy = paidBreakRule;
+    const breaksAfter: PaidBreakPolicy = {
+      reasons: next.operations.paidBreakReasons || [],
+      capMinutes: next.operations.paidBreakCapMinutes || 0,
+    };
     await saveSettings(uid, next);
     audit('settings.update', 'settings', 'app', undefined, { changed });
-    if (!sameReasons(breaksBefore, breaksAfter)) {
-      audit('settings.paid_breaks', 'settings', 'app', { paidBreakReasons: [...breaksBefore] }, paidBreakChangeAudit(
-        breaksBefore, breaksAfter, paidBreakImpactOf(breaksAfter),
-      ));
+    if (!samePaidBreakRule(breaksBefore, breaksAfter)) {
+      audit('settings.paid_breaks', 'settings', 'app',
+        { paidBreakReasons: [...breaksBefore.reasons], paidBreakCapMinutes: breaksBefore.capMinutes },
+        paidBreakChangeAudit(breaksBefore, breaksAfter, paidBreakImpactOf(breaksAfter)));
     }
     logActivity(changed.length ? `Settings updated: ${changed.join(', ')}` : 'Settings updated');
     try {
@@ -2898,7 +2920,7 @@ const App: React.FC = () => {
       const target = workspaceUsers.find(u => u.id === targetUid);
       // Priced per shift at the rate in force on its clock-in date, so a raise
       // inside the period doesn't reprice the hours before it.
-      const pay = periodPayFor(timeEntries, targetUid, target?.hourlyRate, period, Date.now(), settings.operations.paidBreakReasons, target ? rateAtFor(target) : undefined);
+      const pay = periodPayFor(timeEntries, targetUid, target?.hourlyRate, period, Date.now(), paidBreakRule, target ? rateAtFor(target) : undefined);
       const rec: PayPeriodApproval = {
         // Keyed by group + kind as well as period start: a catch-up period
         // begins on a boundary that is ALSO a regular period's start, and the
@@ -2917,7 +2939,11 @@ const App: React.FC = () => {
         // that a later change to it is DETECTABLE on this period rather than
         // inferred — an approval without it means "unknown", and nothing is
         // claimed about it.
-        paidBreakReasons: [...(settings.operations.paidBreakReasons || [])],
+        paidBreakReasons: [...paidBreakRule.reasons],
+        // The CAP these figures were computed under, for the same reason as
+        // the list above: a later change to it must be detectable on this
+        // period rather than guessed at.
+        paidBreakCapMinutes: paidBreakRule.capMinutes,
       };
       await savePayPeriodApproval(uid, rec).catch(() => {});
       audit('timeclock.approve_paid', 'payPeriod', rec.id, undefined, { hours: pay.hours, gross: pay.gross });
@@ -2937,7 +2963,7 @@ const App: React.FC = () => {
       workspaceUsers.filter(u => isPayrollStaff(u) && !approvedIds.has(u.id)),
       period, settings.payroll.cycle, settings.payroll.anchorISO,
     )
-      .filter(u => periodPayFor(timeEntries, u.id, u.hourlyRate, period, Date.now(), settings.operations.paidBreakReasons, rateAtFor(u)).hours > 0)
+      .filter(u => periodPayFor(timeEntries, u.id, u.hourlyRate, period, Date.now(), paidBreakRule, rateAtFor(u)).hours > 0)
       .forEach(u => handleApprovePayPeriod(u.id, period));
   };
   // Owner-only pay-period sign-off. Records that a period was reviewed/paid — it
@@ -3739,7 +3765,7 @@ const App: React.FC = () => {
         <KioskPunchView
           staff={kioskStaff}
           entries={timeEntries}
-          paidBreakReasons={settings.operations.paidBreakReasons}
+          paidBreakRule={paidBreakRule}
           shopName={settings.general.storeName}
           store={kioskStore}
           onClockIn={handleKioskClockIn}
@@ -3990,7 +4016,7 @@ const App: React.FC = () => {
             // Reconciliation (and, if granted, Expenses) tab — never a coarse
             // permission standing in as a proxy for profit visibility.
             (allow('cash.reconcile') || allow('reports.profit.summary'))
-              ? <ReportsView salesTransactions={salesTransactions} cashReconciliations={cashReconciliations} storeDrawers={storeDrawers} storeLabel={storeLabel} cashSalesFor={storeCashSalesFor} inventory={data} payPeriods={payPeriods} staffBonuses={visibleBonuses(staffBonuses, { id: appUser?.id || '', canViewPayroll: allow('payroll.manage') })} settlements={settlements} deviceBuyers={deviceBuyers} onSaveReconciliation={handleSaveReconciliation} booksStartDate={settings.operations.booksStartDate} paidBreakReasons={settings.operations.paidBreakReasons} defaultOpeningFloat={settings.operations.openingFloatDefault}
+              ? <ReportsView salesTransactions={salesTransactions} cashReconciliations={cashReconciliations} storeDrawers={storeDrawers} storeLabel={storeLabel} cashSalesFor={storeCashSalesFor} inventory={data} payPeriods={payPeriods} staffBonuses={visibleBonuses(staffBonuses, { id: appUser?.id || '', canViewPayroll: allow('payroll.manage') })} settlements={settlements} deviceBuyers={deviceBuyers} onSaveReconciliation={handleSaveReconciliation} booksStartDate={settings.operations.booksStartDate} paidBreakRule={paidBreakRule} defaultOpeningFloat={settings.operations.openingFloatDefault}
                   repairs={repairs} customers={customers} auditLogs={auditLogs} activity={activityLog} timeEntries={timeEntries} users={workspaceUsers}
                   expenses={expenses} expenseCategories={settings.expenses.categories}
                   canAddExpense={allow('expenses.add')} canViewAllExpenses={allow('expenses.viewAll')}
@@ -4340,8 +4366,8 @@ const App: React.FC = () => {
               onCorrectClockOut={handleCorrectClockOut}
               canEditShifts={allow('payroll.editShifts')}
               onEditShift={handleEditShift}
-              paidBreakReasons={settings.operations.paidBreakReasons}
-              paidBreakReasonsUpdatedAt={settings.operations.paidBreakReasonsUpdatedAt}
+              paidBreakRule={paidBreakRule}
+              paidBreakRuleUpdatedAt={settings.operations.paidBreakReasonsUpdatedAt}
               staffBonuses={visibleBonuses(staffBonuses, { id: appUser.id, canViewPayroll: allow('payroll.manage') })}
               canAddBonus={appUser.role === 'owner'}
               onSaveBonus={appUser.role === 'owner' ? handleSaveBonus : undefined}

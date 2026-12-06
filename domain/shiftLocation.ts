@@ -1,5 +1,5 @@
 import { AppUser, Location, TimeEntry } from '../types';
-import { PayPeriod, PeriodPay, periodPayFor, PaidBreakReasons, RateAt } from './timeclock';
+import { PayPeriod, PeriodPay, periodPayFor, PaidBreakRule, RateAt } from './timeclock';
 import { permittedLocations } from './locations';
 
 /**
@@ -143,15 +143,16 @@ export const periodPayByStore = (
   opts: {
     stores: string[];
     defaultLocationId?: string;
-    paidReasons?: PaidBreakReasons;
+    /** The whole paid-break policy, so this split matches payroll exactly. */
+    paidBreakRule?: PaidBreakRule;
     rateAt?: RateAt;
   },
 ): StorePay[] => {
-  const { stores, defaultLocationId, paidReasons = [], rateAt } = opts;
+  const { stores, defaultLocationId, paidBreakRule = [], rateAt } = opts;
   const out: StorePay[] = [];
   for (const locationId of stores) {
     const mine = shiftsAtStore(entries, locationId, defaultLocationId);
-    const pay = periodPayFor(mine, user.id, user.hourlyRate, period, now, paidReasons, rateAt);
+    const pay = periodPayFor(mine, user.id, user.hourlyRate, period, now, paidBreakRule, rateAt);
     if (pay.hours > 0 || pay.gross > 0) out.push({ locationId, pay });
   }
   return out;

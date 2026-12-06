@@ -1,5 +1,5 @@
 import { KioskStaff, TimeEntry, TimeBreak, BreakReason } from '../types';
-import { isClockedIn, isOnBreak, openEntryFor, workedMs, msToHours, breakMs, shiftEnd, PaidBreakReasons } from './timeclock';
+import { isClockedIn, isOnBreak, openEntryFor, workedMs, msToHours, breakMs, shiftEnd, PaidBreakRule } from './timeclock';
 
 // The punch screen's decisions, kept pure so every branch is testable without
 // a component, a device, or Firestore.
@@ -38,7 +38,7 @@ export const punchStateFor = (
   userId: string,
   entries: TimeEntry[],
   now: number,
-  paidReasons: PaidBreakReasons = [],
+  rule: PaidBreakRule = [],
 ): PunchState => {
   const open = openEntryFor(entries, userId);
   if (!open) return { action: 'clock_in', workedMsSoFar: 0 };
@@ -48,7 +48,7 @@ export const punchStateFor = (
     open,
     onBreakSince: running?.start,
     onBreakReason: running?.reason,
-    workedMsSoFar: workedMs(open, now, paidReasons),
+    workedMsSoFar: workedMs(open, now, rule),
   };
 };
 
