@@ -151,10 +151,12 @@ async function requireProfitVisibility(uid: string): Promise<void> {
  *
  * Two separate visibilities, because they are two separate doors:
  *   • money  — reports.profit.*, gating cost, margin and profit;
- *   • payroll — payroll.manage (owner and manager), gating wages and hours.
+ *   • payroll — payroll.manage (OWNER ONLY), gating wages and hours.
  * A manager without the Financials override passes the chat's own gate and
  * must STILL not be handed a purchase cost by the assistant, which is what
- * the per-field stripping in retrievalPolicy.ts is for.
+ * the per-field stripping in retrievalPolicy.ts is for. The same is now true
+ * of a wage: a manager may use the assistant and must never be told what
+ * anybody is paid.
  */
 interface Caller {
   workspaceId: string;
@@ -175,9 +177,17 @@ async function loadCaller(uid: string): Promise<Caller> {
     role: data.role,
     viewer: {
       canSeeMoney: hasProfitVisibility(data.role, data.allowProfit),
-      // Mirrors services/rbac.ts: payroll.manage is owner and manager only,
-      // and the allowProfit override does NOT grant it.
-      canSeePayroll: data.role === "owner" || data.role === "manager",
+      /**
+       * MIRRORS services/rbac.ts: payroll.manage is OWNER ONLY, and the
+       * allowProfit override does NOT grant it.
+       *
+       * It was owner + manager. A copy that is no longer a copy is the bug
+       * this kind of change creates, and this file cannot import rbac.ts (a
+       * separate TypeScript project), so the agreement is ASSERTED instead:
+       * services/rbac.payrollOwnerOnly.test.ts reads both sources and fails if
+       * the roles they name diverge.
+       */
+      canSeePayroll: data.role === "owner",
     },
   };
 }

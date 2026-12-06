@@ -956,18 +956,33 @@ export type Permission =
   | 'users.pin'        // assign/update PINs for roles below the assigner (owner + manager; see domain/pin.ts canAssignPin)
   | 'security.manage'  // configure the auto-lock inactivity timer (owner + manager)
   | 'timeclock.use'   // clock in/out & take breaks (every active staff member)
-  | 'payroll.manage'  // view the biweekly pay-period summary (owner + manager)
+  /**
+   * EVERYTHING PAYROLL: the pay-period summary, hourly rates, gross pay,
+   * approving a period, marking one paid, and staff bonuses. OWNER ONLY.
+   *
+   * It was owner + manager. The owner's decision: managers shouldn't see
+   * hours or pay — the owner does all payroll management. With a second store
+   * it matters more, because payroll is per PERSON across both shops and is
+   * not store-scoped, so a manager at one store would be reading the other
+   * store's staff wages.
+   *
+   * ENFORCED IN firestore.rules AND IN functions/src TOO, because neither of
+   * those reads this string: the rules gate on `myRole()` and the Cloud
+   * Functions keep their own copy of the payroll tier. All three are asserted
+   * to agree in services/rbac.payrollOwnerOnly.test.ts.
+   */
+  | 'payroll.manage'
   /**
    * EDIT A SHIFT THAT IS WRONG — clock-in, clock-out and breaks — from the row
    * where the mistake is noticed. OWNER ONLY, like staffNotes.manage and
    * expenses.viewAll, and NOT granted to a manager by default.
    *
-   * Why it is its own permission rather than part of payroll.manage: a manager
-   * fixing a forgotten clock-out is correcting a punch that did not happen. A
-   * clock-in or a break is a punch that DID happen, and moving one rewrites
-   * what somebody is paid in a way nothing else on the floor can. The manager
-   * keeps exactly what they have today (the clock-out fixer under
-   * payroll.manage); this adds the rest, for the owner.
+   * Why it is its own permission rather than part of payroll.manage: it was
+   * drawn when a manager still held payroll.manage and could fix a forgotten
+   * clock-out. Both are now owner-only, so the two no longer divide anybody's
+   * access — the split is kept because the permissions mean different things
+   * (reading pay versus rewriting a punch) and collapsing them would lose
+   * that distinction for no gain.
    *
    * ENFORCED IN firestore.rules TOO, not only here: changing `clockIn` or
    * another person's `breaks` on an existing timeEntry requires the owner

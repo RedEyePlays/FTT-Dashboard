@@ -13,24 +13,35 @@ import {
 // It was never a connection problem — it was a permission denial wearing the
 // wrong message. Owners never saw it, which is why it went unnoticed.
 
-const EMPLOYEE_SAFE: DeferredCollection[] =
-  ['dropOffs', 'settlements', 'timeEntries', 'payPeriods', 'payPeriodApprovals'];
+/**
+ * THE PAY COLLECTIONS ARE THE OWNER'S NOW. `payPeriods` and
+ * `payPeriodApprovals` were `activeMemberOf` in the rules — every human role
+ * could list a colleague's signed-off hours, gross and rate — and moved to
+ * isOwnerOf with payroll.manage. So the non-owner set shrank by three.
+ */
+const EMPLOYEE_SAFE: DeferredCollection[] = ['dropOffs', 'settlements', 'timeEntries'];
 
 describe('only subscribe to what the rules allow', () => {
-  it('an EMPLOYEE gets the five they can read, and neither of the two they cannot', () => {
+  it('an EMPLOYEE gets only what they can read', () => {
     expect(deferredCollectionsFor('employee')).toEqual(EMPLOYEE_SAFE);
     expect(canSubscribeTo('employee', 'staffBonuses')).toBe(false);
     expect(canSubscribeTo('employee', 'kioskStaff')).toBe(false);
+    expect(canSubscribeTo('employee', 'payPeriods')).toBe(false);
+    expect(canSubscribeTo('employee', 'payPeriodApprovals')).toBe(false);
   });
 
   it('a TECHNICIAN is treated the same way', () => {
     expect(deferredCollectionsFor('technician')).toEqual(EMPLOYEE_SAFE);
   });
 
-  it('a MANAGER still gets both of the manager-up collections', () => {
-    expect(canSubscribeTo('manager', 'staffBonuses')).toBe(true);
+  it('A MANAGER KEEPS THE KIOSK ROSTER AND LOSES EVERY PAY COLLECTION', () => {
+    // The roster is a display name and a punch-PIN hash, gated on the
+    // permission that actually changes it (users.pin). Pay is not theirs.
     expect(canSubscribeTo('manager', 'kioskStaff')).toBe(true);
-    expect(deferredCollectionsFor('manager')).toHaveLength(7);
+    expect(canSubscribeTo('manager', 'staffBonuses')).toBe(false);
+    expect(canSubscribeTo('manager', 'payPeriods')).toBe(false);
+    expect(canSubscribeTo('manager', 'payPeriodApprovals')).toBe(false);
+    expect(deferredCollectionsFor('manager')).toEqual([...EMPLOYEE_SAFE, 'kioskStaff']);
   });
 
   it('an OWNER gets everything', () => {
@@ -47,14 +58,17 @@ describe('only subscribe to what the rules allow', () => {
     expect(deferredCollectionsFor(undefined)).toEqual([]);
   });
 
-  it('the gate matches firestore.rules: exactly owner and manager on the two', () => {
-    // staffBonuses  → isManagerUp (+ own rows)
-    // kioskStaff    → isManagerUp (+ the kiosk device)
-    for (const coll of ['staffBonuses', 'kioskStaff'] as DeferredCollection[]) {
-      const allowed = (['owner', 'manager', 'employee', 'technician', 'kiosk'] as Role[])
-        .filter(r => canSubscribeTo(r, coll));
-      expect(allowed).toEqual(['owner', 'manager']);
-    }
+  it('the gate matches firestore.rules, collection by collection', () => {
+    const allowedFor = (coll: DeferredCollection) =>
+      (['owner', 'manager', 'employee', 'technician', 'kiosk'] as Role[]).filter(r => canSubscribeTo(r, coll));
+    // staffBonuses / payPeriods / payPeriodApprovals → isOwnerOf
+    expect(allowedFor('staffBonuses')).toEqual(['owner']);
+    expect(allowedFor('payPeriods')).toEqual(['owner']);
+    expect(allowedFor('payPeriodApprovals')).toEqual(['owner']);
+    // kioskStaff → isManagerUp (+ the kiosk device, which has its own path)
+    expect(allowedFor('kioskStaff')).toEqual(['owner', 'manager']);
+    // timeEntries → activeMemberOf, deliberately unchanged
+    expect(allowedFor('timeEntries')).toEqual(['owner', 'manager', 'employee', 'technician']);
   });
 });
 

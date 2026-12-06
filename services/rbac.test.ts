@@ -192,13 +192,30 @@ describe('can()', () => {
     expect(can(undefined, 'timeclock.use')).toBe(false);
   });
 
-  it('payroll summary is owner + manager only', () => {
+  it('PAYROLL IS OWNER ONLY — a manager sees no hours or pay', () => {
+    // It was owner + manager. The owner's decision: they do all payroll
+    // management, and with a second store a manager would otherwise be
+    // reading the other store's staff wages, since payroll is per person
+    // across both shops and is not store-scoped.
     expect(can('owner', 'payroll.manage')).toBe(true);
-    expect(can('manager', 'payroll.manage')).toBe(true);
+    expect(can('manager', 'payroll.manage')).toBe(false);
     expect(can('employee', 'payroll.manage')).toBe(false);
     expect(can('technician', 'payroll.manage')).toBe(false);
-    // The override for financials does not unlock payroll.
+    expect(can('kiosk', 'payroll.manage')).toBe(false);
+    expect(can(undefined, 'payroll.manage')).toBe(false);
+    // The override for financials does not unlock payroll, for anybody.
     expect(can('employee', 'payroll.manage', { allowProfit: true })).toBe(false);
+    expect(can('manager', 'payroll.manage', { allowProfit: true })).toBe(false);
+  });
+
+  it('a manager KEEPS the floor: their own punches, and the permissions that run a shift', () => {
+    // What they lose is pay, not the ability to work. The roster view is
+    // gated at the call site (App.tsx's canViewShiftRoster), not here.
+    expect(can('manager', 'timeclock.use')).toBe(true);
+    expect(can('manager', 'users.pin')).toBe(true);   // kiosk punch PINs
+    expect(can('manager', 'users.tech')).toBe(true);
+    expect(can('manager', 'closeout.view')).toBe(true);
+    expect(can('manager', 'repairs.manage')).toBe(true);
   });
 
   it('logging a cash movement (cash.log) is for everyone who handles the register, not technicians', () => {
@@ -240,18 +257,17 @@ describe('can()', () => {
     expect(can(undefined, 'staffNotes.manage')).toBe(false);
   });
 
-  it('editing a shift (payroll.editShifts) is OWNER ONLY — a manager keeps the clock-out fixer', () => {
-    // A manager fixing a forgotten clock-out is correcting a punch that did
-    // not happen; a clock-in or a break is a punch that DID. Enforced again
-    // in firestore.rules (isOwnerOf on clockIn/breaks), not only here.
+  it('editing a shift (payroll.editShifts) is OWNER ONLY, and now so is the fixer', () => {
+    // Enforced again in firestore.rules (isOwnerOf on any entry that is not
+    // your own), not only here.
     expect(can('owner', 'payroll.editShifts')).toBe(true);
     expect(can('manager', 'payroll.editShifts')).toBe(false);
     expect(can('employee', 'payroll.editShifts')).toBe(false);
     expect(can('technician', 'payroll.editShifts')).toBe(false);
     expect(can('kiosk', 'payroll.editShifts')).toBe(false);
     expect(can(undefined, 'payroll.editShifts')).toBe(false);
-    // The narrower permission a manager DOES keep is untouched.
-    expect(can('manager', 'payroll.manage')).toBe(true);
+    // The two no longer divide anybody's access — both are the owner's.
+    expect(can('manager', 'payroll.manage')).toBe(false);
   });
 
   it('expenses.add (enter an expense) is owner + manager only', () => {

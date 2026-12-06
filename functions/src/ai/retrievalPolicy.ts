@@ -333,7 +333,7 @@ export const matchesModelQuery = (
 export interface Viewer {
   /** reports.profit.* — may see cost, margin and profit. */
   canSeeMoney: boolean;
-  /** payroll.manage — may see wages and hours. */
+  /** payroll.manage — may see wages and hours. OWNER ONLY (see index.ts). */
   canSeePayroll: boolean;
 }
 

@@ -163,16 +163,21 @@ describe('legitimate flows still work after removing the catch-all', () => {
   });
   // payPeriods (mark-paid records) is owner-only, matching the app's own
   // canMarkPaid gating: only the owner may sign a period off as paid.
-  // Manager (payroll.manage tier) can approve (payPeriodApprovals below)
-  // but not mark paid.
+  // Approving a period (payPeriodApprovals below) is owner-only too now;
+  // a manager does neither.
   it('owner write to payPeriods is ALLOWED', async () => {
     await assertSucceeds(setDoc(doc(asOwner(), 'user_data', WORKSPACE, 'payPeriods', 'p1'), { periodEnd: '2026-01-15' }));
   });
   it('manager write to payPeriods is DENIED (owner-only, matches canMarkPaid in the UI)', async () => {
     await assertFails(setDoc(doc(asManager(), 'user_data', WORKSPACE, 'payPeriods', 'p1'), { periodEnd: '2026-01-15' }));
   });
-  it('manager write to payPeriodApprovals is ALLOWED (payroll.manage tier)', async () => {
-    await assertSucceeds(setDoc(doc(asManager(), 'user_data', WORKSPACE, 'payPeriodApprovals', 'a1'), { periodEnd: '2026-01-15' }));
+  // APPROVING A PERIOD IS OWNER-ONLY NOW. This asserted the opposite; the
+  // write moved with payroll.manage out of the manager role.
+  it('manager write to payPeriodApprovals is DENIED', async () => {
+    await assertFails(setDoc(doc(asManager(), 'user_data', WORKSPACE, 'payPeriodApprovals', 'a1'), { periodEnd: '2026-01-15' }));
+  });
+  it('owner write to payPeriodApprovals is ALLOWED', async () => {
+    await assertSucceeds(setDoc(doc(asOwner(), 'user_data', WORKSPACE, 'payPeriodApprovals', 'a1'), { periodEnd: '2026-01-15' }));
   });
   it('employee write to payPeriodApprovals is DENIED', async () => {
     await assertFails(setDoc(doc(asEmployee(), 'user_data', WORKSPACE, 'payPeriodApprovals', 'a1'), { periodEnd: '2026-01-15' }));
@@ -574,5 +579,103 @@ describe('the switch-user attempt counter is server-only', () => {
     });
     await assertFails(getDoc(attemptDoc(asEmployee())));
     await assertFails(getDoc(attemptDoc(asOwner())));
+  });
+});
+
+describe('payroll is owner-only — and these tests say exactly where it stops', () => {
+  /**
+   * The PR describing this change claims two honest limits. A claim in a PR
+   * description rots; these assert them, so the next person reads what the
+   * database actually does rather than what the description said it did.
+   */
+
+  beforeEach(async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      // A rate ON THE USER DOC — which is the whole of the first limit.
+      await setDoc(doc(db, 'users', 'employee-uid'), {
+        id: 'employee-uid', email: 'employee@shop.test', role: 'employee',
+        workspaceId: WORKSPACE, disabled: false, hourlyRate: 22.5,
+        payGroup: 'biweekly-fri',
+      });
+      await setDoc(doc(db, 'user_data', WORKSPACE, 'payPeriods', 'seeded'),
+        { periodEnd: '2026-01-15', userId: 'employee-uid', hours: 80, gross: 1800 });
+      await setDoc(doc(db, 'user_data', WORKSPACE, 'payPeriodApprovals', 'seeded'),
+        { periodEnd: '2026-01-15', userId: 'employee-uid', hours: 80, gross: 1800, rate: 22.5 });
+      await setDoc(doc(db, 'user_data', WORKSPACE, 'staffBonuses', 'theirs'),
+        { userId: 'employee-uid', amount: 50 });
+      await setDoc(doc(db, 'user_data', WORKSPACE, 'staffBonuses', 'mine'),
+        { userId: 'manager-uid', amount: 25 });
+      await setDoc(doc(db, 'user_data', WORKSPACE, 'timeEntries', 'theirs'),
+        { userId: 'employee-uid', clockIn: Date.now() - 3_600_000, clockOut: Date.now() });
+    });
+  });
+
+  // ---- what the manager LOSES -------------------------------------------
+
+  it('a manager cannot read a pay period, which is where hours and gross live', async () => {
+    await assertFails(getDoc(doc(asManager(), 'user_data', WORKSPACE, 'payPeriods', 'seeded')));
+  });
+
+  it('nor an approval record — and NOR CAN AN EMPLOYEE, which was open before', async () => {
+    // Both reads were `activeMemberOf`: every human role in the shop could
+    // list a colleague's signed-off hours, gross and rate. That hole would
+    // have been the one door left open by an otherwise owner-only change.
+    await assertFails(getDoc(doc(asManager(), 'user_data', WORKSPACE, 'payPeriodApprovals', 'seeded')));
+    await assertFails(getDoc(doc(asEmployee(), 'user_data', WORKSPACE, 'payPeriodApprovals', 'seeded')));
+    await assertFails(getDoc(doc(asTech(), 'user_data', WORKSPACE, 'payPeriods', 'seeded')));
+    await assertSucceeds(getDoc(doc(asOwner(), 'user_data', WORKSPACE, 'payPeriodApprovals', 'seeded')));
+  });
+
+  it("nor somebody else's bonus — though their own still reaches them", async () => {
+    await assertFails(getDoc(doc(asManager(), 'user_data', WORKSPACE, 'staffBonuses', 'theirs')));
+    await assertSucceeds(getDoc(doc(asManager(), 'user_data', WORKSPACE, 'staffBonuses', 'mine')));
+    await assertFails(setDoc(doc(asManager(), 'user_data', WORKSPACE, 'staffBonuses', 'new'),
+      { userId: 'employee-uid', amount: 10 }));
+  });
+
+  // ---- THE FIRST HONEST LIMIT: the rate on the user doc ------------------
+
+  it('BUT A MANAGER STILL READS THE USER DOC, hourlyRate and all', async () => {
+    // This is not an oversight and it is not fixed here. Firestore read rules
+    // are per DOCUMENT, not per field: the rule hands over the whole user doc
+    // or none of it. The read cannot simply go — it is how a uid becomes a
+    // name on every screen a manager runs, so removing it blanks the author
+    // of every employee-written record. Hiding the rate means moving the pay
+    // fields to an owner-only subdocument, which is a data migration and its
+    // own change. Until then the app hides the figure and the database does
+    // not, and the PR says so in those words.
+    const snap = await assertSucceeds(getDoc(doc(asManager(), 'users', 'employee-uid')));
+    expect(snap.data()?.hourlyRate).toBe(22.5);
+    expect(snap.data()?.payGroup).toBe('biweekly-fri');
+  });
+
+  // ---- THE SECOND HONEST LIMIT: the workspace-wide timeEntries read ------
+
+  it('AND STILL READS ANYONE\'S TIME ENTRIES — the floor roster is built on them', async () => {
+    // Hours ARE derivable from a clock-in and a clock-out, so this read is a
+    // real limit on "managers should not see hours". It stays because the
+    // thing a manager keeps — who is in, who is on break, whose shift is
+    // still open — is exactly this data. The boundary moved to the WRITE
+    // side, which the next test pins.
+    await assertSucceeds(getDoc(doc(asManager(), 'user_data', WORKSPACE, 'timeEntries', 'theirs')));
+    await assertSucceeds(getDoc(doc(asEmployee(), 'user_data', WORKSPACE, 'timeEntries', 'theirs')));
+  });
+
+  it('but may no longer WRITE one that is not their own', async () => {
+    await assertFails(setDoc(doc(asManager(), 'user_data', WORKSPACE, 'timeEntries', 'theirs'),
+      { userId: 'employee-uid', clockIn: Date.now() - 3_600_000, clockOut: Date.now() - 60_000 }));
+    await assertSucceeds(setDoc(doc(asOwner(), 'user_data', WORKSPACE, 'timeEntries', 'theirs'),
+      { userId: 'employee-uid', clockIn: Date.now() - 3_600_000, clockOut: Date.now() - 60_000 }));
+  });
+
+  // ---- what the manager KEEPS -------------------------------------------
+
+  it('and keeps the kiosk punch roster, which carries no pay figure', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), 'user_data', WORKSPACE, 'kioskStaff', 'employee-uid'),
+        { userId: 'employee-uid', name: 'Sam' });
+    });
+    await assertSucceeds(getDoc(doc(asManager(), 'user_data', WORKSPACE, 'kioskStaff', 'employee-uid')));
   });
 });

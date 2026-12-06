@@ -26,11 +26,30 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
     'builds.manage',
     'cash.log', 'cash.reconcile',
     'reports.view', 'audit.view', 'users.tech', 'users.pin', 'security.manage',
-    // NOTE: 'payroll.editShifts' is deliberately NOT here. A manager keeps the
-    // clock-out fixer that payroll.manage has always given them; moving a
-    // clock-in or editing a break is owner-only (see types.ts, and the
-    // isOwnerOf condition on clockIn/breaks in firestore.rules).
-    'timeclock.use', 'payroll.manage', 'closeout.view',
+    /**
+     * PAYROLL IS THE OWNER'S, ENTIRELY. 'payroll.manage' and
+     * 'payroll.editShifts' are both absent, which costs a manager: everyone's
+     * hourly rate, gross pay, the pay-period summary, approving a period,
+     * marking one paid, staff bonuses, and the missed-clock-out fixer.
+     *
+     * THE OWNER'S DECISION, in their words: managers shouldn't see hours or
+     * pay; the owner does all payroll management and only the owner fixes
+     * time clocks. It matters more with a second store, because payroll is
+     * per PERSON across both shops and is not store-scoped — a Mississauga
+     * manager would otherwise be reading Brampton staff's wages.
+     *
+     * No middle tier and no per-user toggle: a manager runs the floor, the
+     * owner runs the clock and the money. They keep 'timeclock.use' — their
+     * own punches, and the floor roster of who is in and who is on break,
+     * which carries no pay figure.
+     *
+     * THIS FILE IS NOT THE BOUNDARY. firestore.rules gates on the ROLE, not
+     * on these strings, and functions/src/index.ts keeps its own copy of the
+     * payroll tier; all three move together or the app hides figures the
+     * database still hands out. services/rbac.payrollOwnerOnly.test.ts
+     * asserts they agree.
+     */
+    'timeclock.use', 'closeout.view',
     // A manager may ENTER an expense but not browse the ledger: 'expenses.add'
     // without 'expenses.viewAll'. Their Expenses tab shows only rows they
     // entered themselves (filtered on the server-stamped `enteredBy`), with no
@@ -49,8 +68,9 @@ export const ROLE_PERMISSIONS: Record<Role, Permission[]> = {
   // auditLogs entry), not from blocking the action at the counter.
   //
   // What deliberately stays manager/owner-only: inventory.delete, all of
-  // users.*, security.manage, settings.manage, payroll.manage,
-  // payroll.editShifts (owner only — not even a manager has it), backup.export,
+  // users.*, security.manage, settings.manage, backup.export,
+  // BOTH payroll permissions — payroll.manage and payroll.editShifts are
+  // owner-only, so not even a manager has them,
   // staffNotes.manage, audit.view, closeout.view, repairs.performance, BOTH
   // expense permissions (an employee has no expense access at all — no entry,
   // no tab, no read; expense amounts are cost/profit-sensitive), and

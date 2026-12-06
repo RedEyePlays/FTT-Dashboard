@@ -37,9 +37,12 @@ describe('permissions are re-derived from the NEW identity', () => {
 
   it('a technician handing over to a manager GAINS the manager gates', () => {
     const after = gatesFor('manager');
-    expect(gatesFor('technician').payroll).toBe(false);
-    expect(after.payroll).toBe(true);
     expect(after.voidSale).toBe(true);
+    // PAYROLL IS NOT ONE OF THEM ANY MORE — it is owner-only, so a manager
+    // gains nothing there and a handover cannot leak it either way.
+    expect(gatesFor('technician').payroll).toBe(false);
+    expect(after.payroll).toBe(false);
+    expect(gatesFor('owner').payroll).toBe(true);
   });
 
   it('no permission survives a switch that the new role does not itself hold', () => {

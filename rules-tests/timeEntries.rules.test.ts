@@ -78,6 +78,7 @@ beforeEach(async () => {
 });
 
 const asManager = () => testEnv.authenticatedContext('manager-uid').firestore();
+const asOwner = () => testEnv.authenticatedContext(WORKSPACE).firestore();
 const asEmployee = () => testEnv.authenticatedContext('employee-uid').firestore();
 const asTech = () => testEnv.authenticatedContext('tech-uid').firestore();
 
@@ -150,18 +151,62 @@ describe('timeEntries — ownership + skew enforcement', () => {
         corrections: [{ correctedBy: 'employee-uid', correctedAt: Date.now(), toClockOut: Date.now() }] }));
   });
 
-  it('manager correcting an employee\'s missed clock-out is ALLOWED', async () => {
+  /**
+   * CORRECTING A MISSED CLOCK-OUT IS NOW THE OWNER'S, ALONE.
+   *
+   * These two used to assert the opposite — they were the reason the
+   * any-entry branch existed. payroll.manage came out of the manager role
+   * (services/rbac.ts), so the branch went with it, and the assertion flips.
+   */
+  it('MANAGER correcting an employee\'s missed clock-out is DENIED', async () => {
     const db = asManager();
-    await assertSucceeds(setDoc(doc(db, 'user_data', WORKSPACE, 'timeEntries', 'employee-missed'),
+    await assertFails(setDoc(doc(db, 'user_data', WORKSPACE, 'timeEntries', 'employee-missed'),
       { id: 'employee-missed', userId: 'employee-uid', userEmail: 'employee@shop.test', clockIn: employeeMissedClockIn, breaks: [], createdAt: employeeMissedClockIn,
         clockOut: Date.now() - 25 * 3600_000, corrections: [{ correctedBy: 'manager-uid', correctedAt: Date.now(), toClockOut: Date.now() - 25 * 3600_000 }] }));
   });
 
-  it('manager creating/backdating an entry for another user (no skew restriction — the manager correction flow needs this) is ALLOWED', async () => {
+  it('OWNER correcting an employee\'s missed clock-out is ALLOWED — the flow moved, it did not go', async () => {
+    const db = asOwner();
+    await assertSucceeds(setDoc(doc(db, 'user_data', WORKSPACE, 'timeEntries', 'employee-missed'),
+      { id: 'employee-missed', userId: 'employee-uid', userEmail: 'employee@shop.test', clockIn: employeeMissedClockIn, breaks: [], createdAt: employeeMissedClockIn,
+        clockOut: Date.now() - 25 * 3600_000, corrections: [{ correctedBy: WORKSPACE, correctedAt: Date.now(), toClockOut: Date.now() - 25 * 3600_000 }] }));
+  });
+
+  it('MANAGER creating/backdating an entry for another user is DENIED', async () => {
     const db = asManager();
     const wayBack = Date.now() - 8 * 3600_000;
-    await assertSucceeds(setDoc(doc(db, 'user_data', WORKSPACE, 'timeEntries', 'manager-created'),
+    await assertFails(setDoc(doc(db, 'user_data', WORKSPACE, 'timeEntries', 'manager-created'),
       { id: 'manager-created', userId: 'employee-uid', userEmail: 'employee@shop.test', clockIn: wayBack, breaks: [], createdAt: Date.now() }));
+  });
+
+  it('OWNER creating/backdating an entry for another user is ALLOWED (no skew restriction — the correction flow needs it)', async () => {
+    const db = asOwner();
+    const wayBack = Date.now() - 8 * 3600_000;
+    await assertSucceeds(setDoc(doc(db, 'user_data', WORKSPACE, 'timeEntries', 'owner-created'),
+      { id: 'owner-created', userId: 'employee-uid', userEmail: 'employee@shop.test', clockIn: wayBack, breaks: [], createdAt: Date.now() }));
+  });
+
+  it('A MANAGER STILL PUNCHES THEIR OWN SHIFT — they run the floor', async () => {
+    // They drop to the self-service tier, the same one an employee is on.
+    const db = asManager();
+    const now = Date.now();
+    await assertSucceeds(setDoc(doc(db, 'user_data', WORKSPACE, 'timeEntries', 'mgr-in'),
+      { id: 'mgr-in', userId: 'manager-uid', userEmail: 'manager@shop.test', clockIn: now, breaks: [], createdAt: now }));
+    await assertSucceeds(setDoc(doc(db, 'user_data', WORKSPACE, 'timeEntries', 'mgr-in'),
+      { id: 'mgr-in', userId: 'manager-uid', userEmail: 'manager@shop.test', clockIn: now, breaks: [], createdAt: now, clockOut: Date.now() }));
+  });
+
+  it('…and still takes their own break, but cannot backdate their own clock-in', async () => {
+    const db = asManager();
+    const now = Date.now();
+    await assertSucceeds(setDoc(doc(db, 'user_data', WORKSPACE, 'timeEntries', 'mgr-brk'),
+      { id: 'mgr-brk', userId: 'manager-uid', userEmail: 'manager@shop.test', clockIn: now, breaks: [], createdAt: now }));
+    await assertSucceeds(setDoc(doc(db, 'user_data', WORKSPACE, 'timeEntries', 'mgr-brk'),
+      { id: 'mgr-brk', userId: 'manager-uid', userEmail: 'manager@shop.test', clockIn: now, createdAt: now,
+        breaks: [{ id: 'b1', start: Date.now(), reason: 'lunch' }] }));
+    // The self-service tier cannot move a clock-in at all.
+    await assertFails(setDoc(doc(db, 'user_data', WORKSPACE, 'timeEntries', 'mgr-brk'),
+      { id: 'mgr-brk', userId: 'manager-uid', userEmail: 'manager@shop.test', clockIn: now - 3600_000, breaks: [], createdAt: now }));
   });
 
   it('technician clock-in/out on their own entry is ALLOWED', async () => {
@@ -190,7 +235,6 @@ describe('timeEntries — ownership + skew enforcement', () => {
    * not the UI gate: the pencil not rendering for a manager is a convenience.
    */
   describe('owner-only shift editing', () => {
-    const asOwner = () => testEnv.authenticatedContext(WORKSPACE).firestore();
     const base = () => ({
       id: 'employee-open', userId: 'employee-uid', userEmail: 'employee@shop.test',
       clockIn: employeeClockIn, breaks: [], createdAt: employeeCreatedAt,
@@ -223,17 +267,24 @@ describe('timeEntries — ownership + skew enforcement', () => {
         edited({ breaks: lunch })));
     });
 
-    it('MANAGER MAY still correct a clock-out and append a correction — the flow they have today', async () => {
+    it('MANAGER MAY NO LONGER correct a clock-out — that was the last thing the branch was for', async () => {
       const db = asManager();
       const out = Date.now();
-      await assertSucceeds(setDoc(doc(db, 'user_data', WORKSPACE, 'timeEntries', 'employee-open'),
+      await assertFails(setDoc(doc(db, 'user_data', WORKSPACE, 'timeEntries', 'employee-open'),
         edited({ clockOut: out, corrections: [{ correctedBy: 'manager-uid', correctedAt: out, toClockOut: out }] })));
     });
 
-    it('MANAGER MAY still punch their OWN breaks (handleStartBreak / handleEndBreak land on this branch)', async () => {
-      // A manager is excluded from isSelfServiceStaffOf, so their own break
-      // punches are checked by the manager branch. Blocking `breaks` outright
-      // would have broken a manager taking a lunch.
+    it('OWNER still does, exactly as before', async () => {
+      const db = asOwner();
+      const out = Date.now();
+      await assertSucceeds(setDoc(doc(db, 'user_data', WORKSPACE, 'timeEntries', 'employee-open'),
+        edited({ clockOut: out, corrections: [{ correctedBy: WORKSPACE, correctedAt: out, toClockOut: out }] })));
+    });
+
+    it('MANAGER MAY still punch their OWN breaks (now on the self-service branch)', async () => {
+      // They used to be checked by the manager branch, which is gone; they are
+      // on the same tier as an employee now. Either way, a manager taking a
+      // lunch must keep working.
       const now = Date.now();
       await testEnv.withSecurityRulesDisabled(async (ctx) => {
         await setDoc(doc(ctx.firestore(), 'user_data', WORKSPACE, 'timeEntries', 'manager-open'),

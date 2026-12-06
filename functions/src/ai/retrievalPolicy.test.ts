@@ -238,3 +238,56 @@ test("customer CONTACT details are reachable only through the allowContact flag"
   assert.equal(uses.length, 1);
   assert.match(src, /CUSTOMER — /);
 });
+
+/* ===================================================================== *
+ * THE ASSISTANT IS NOT A SIDE DOOR INTO PAYROLL
+ *
+ * `payroll.manage` left the manager role, so a manager now gets
+ * `canSeePayroll: false` from loadCaller — and must not be able to ask the
+ * assistant what anybody is paid or how many hours they worked. The viewer
+ * that a manager actually gets is pinned from index.ts's own source, because
+ * that line is a hand-written MIRROR of services/rbac.ts in a separate
+ * TypeScript project that cannot import it.
+ * ===================================================================== */
+
+/** The role comparison index.ts gates payroll visibility on. */
+const payrollGate = (): string => {
+  const src = readFileSync(join(__dirname, "..", "..", "src", "index.ts"), "utf8");
+  const m = /canSeePayroll: (data\.role[^,\n]+)/.exec(src);
+  assert.ok(m, "loadCaller no longer assigns canSeePayroll from data.role");
+  return m[1].trim();
+};
+
+test("index.ts grants the assistant's payroll view to the OWNER ALONE", () => {
+  const gate = payrollGate();
+  assert.equal(gate, 'data.role === "owner"');
+  // Spelled out, so a drifting copy fails on the role rather than on layout:
+  for (const role of ["manager", "employee", "technician", "kiosk"]) {
+    assert.ok(!gate.includes(`"${role}"`), `${role} must not reach payroll`);
+  }
+  // And the Financials override is not a back way in.
+  assert.ok(!gate.includes("allowProfit"));
+});
+
+test("a MANAGER asking the assistant is told no wage and no hours", () => {
+  // The viewer a manager now gets: money yes (they hold reports.profit.summary
+  // on this shop's setup), payroll no.
+  const manager = { canSeeMoney: true, canSeePayroll: false };
+  const out = redactRecord({
+    id: "u3", name: "Sanchit", role: "employee",
+    hourlyRate: 17, payRate: 17, wage: 17, salary: 40000, payGroup: "biweekly-fri",
+    hoursWorked: 80, grossPay: 1360, netPay: 1200, payPeriodId: "p1", bonus: 50,
+  }, manager);
+  for (const f of PAYROLL_FIELDS) {
+    assert.ok(!(f in out), `${f} was handed to a manager`);
+  }
+  // What is left is the attribution a manager legitimately needs.
+  assert.deepEqual(out, { id: "u3", name: "Sanchit", role: "employee" });
+});
+
+test("…and the owner still gets them, so the strip is not unconditional", () => {
+  const owner = { canSeeMoney: true, canSeePayroll: true };
+  const out = redactRecord({ id: "u3", hourlyRate: 17, hoursWorked: 80 }, owner);
+  assert.equal(out.hourlyRate, 17);
+  assert.equal(out.hoursWorked, 80);
+});
