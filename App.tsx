@@ -4353,6 +4353,14 @@ const App: React.FC = () => {
               longShiftHours={settings.operations.longShiftHours}
               locations={locations}
               canManagePayroll={allow('payroll.manage')}
+              // THE FLOOR ROSTER, not payroll. A manager runs shifts, so they
+              // keep Daily Hours — who is in, who is on break, whose shift is
+              // still open — which carries no rate, no gross and (below) no
+              // correction control. Gated on the role rather than on a new
+              // permission: payroll.manage stays strictly owner-only, and the
+              // same call-site pattern already decides canMarkPaid and
+              // canAddBonus.
+              canViewShiftRoster={allow('payroll.manage') || appUser.role === 'manager'}
               canMarkPaid={appUser.role === 'owner'}
               onClockIn={handleClockIn}
               onClockOut={handleClockOut}
@@ -4363,7 +4371,7 @@ const App: React.FC = () => {
               onMarkPaid={handleMarkPaid}
               onUnmarkPaid={handleUnmarkPaid}
               onOpenUsers={allow('users.manage') ? () => setView('users') : undefined}
-              onCorrectClockOut={handleCorrectClockOut}
+              onCorrectClockOut={allow('payroll.manage') ? handleCorrectClockOut : undefined}
               canEditShifts={allow('payroll.editShifts')}
               onEditShift={handleEditShift}
               paidBreakRule={paidBreakRule}

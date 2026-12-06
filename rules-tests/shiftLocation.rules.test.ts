@@ -206,14 +206,20 @@ describe('the app punch — a claim, checked for what it can be', () => {
 });
 
 describe('what this stage did NOT change', () => {
-  it('a manager still corrects any shift', async () => {
+  // CORRECTING SOMEBODY ELSE'S SHIFT IS THE OWNER'S NOW. This read "a manager
+  // still corrects any shift" — true when the stage it belongs to shipped, and
+  // changed deliberately since.
+  it('the OWNER still corrects any shift, whatever store it was worked at', async () => {
     await testEnv.withSecurityRulesDisabled(async (ctx) => {
       await setDoc(doc(ctx.firestore(), 'user_data', WORKSPACE, 'timeEntries', 'old1'), {
         id: 'old1', userId: 'both-uid', clockIn: Date.now() - 86_400_000, breaks: [],
         locationId: BRAMPTON, locationSource: 'kiosk',
       });
     });
-    await assertSucceeds(updateDoc(entry('manager-uid', 'old1'), { clockOut: Date.now() }));
+    await assertSucceeds(updateDoc(entry(WORKSPACE, 'old1'), { clockOut: Date.now() }));
+    // And a manager no longer can — the store the shift was worked at makes no
+    // difference to that, which is the point of payroll not being store-scoped.
+    await assertFails(updateDoc(entry('manager-uid', 'old1'), { clockOut: Date.now() }));
   });
 
   it('a kiosk still cannot delete an hours record', async () => {
@@ -231,6 +237,6 @@ describe('what this stage did NOT change', () => {
         id: 'hist1', userId: 'both-uid', clockIn: Date.now() - 86_400_000, breaks: [],
       });
     });
-    await assertSucceeds(updateDoc(entry('manager-uid', 'hist1'), { clockOut: Date.now() }));
+    await assertSucceeds(updateDoc(entry(WORKSPACE, 'hist1'), { clockOut: Date.now() }));
   });
 });

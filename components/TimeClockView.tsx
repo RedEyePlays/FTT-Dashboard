@@ -47,7 +47,19 @@ interface Props {
   payPeriodApprovals: PayPeriodApproval[];
   payCycle: PayCycle;
   payAnchorISO: string;
-  canManagePayroll: boolean;     // owner + manager — see the pay-period summary
+  /** OWNER ONLY — the pay-period summary, rates, gross, approve and mark paid. */
+  canManagePayroll: boolean;
+  /**
+   * THE FLOOR ROSTER: Daily Hours — who is in, who is on break, whose shift is
+   * still open, and the clock-in/clock-out times behind those.
+   *
+   * SEPARATE FROM canManagePayroll, which is the whole point. payroll.manage
+   * is owner-only now, and gating this on it as well would have taken a
+   * manager's floor view away to hide figures it does not show. It carries no
+   * rate, no gross and no correction tool; the hours on it are the arithmetic
+   * of two punches a manager must be able to see to run a shift.
+   */
+  canViewShiftRoster?: boolean;
   canMarkPaid: boolean;          // owner only — sign a period off as paid
   /**
    * `locationId` is the store the person PICKED (multi-store stage 3). The
@@ -63,9 +75,15 @@ interface Props {
   onApproveAllPeriod: (period: UserPayPeriod) => void;
   onMarkPaid: (userId: string, period: UserPayPeriod) => void;
   onUnmarkPaid: (userId: string, period: UserPayPeriod) => void;
-  // Owner/manager only (same gate as canManagePayroll): fix a shift someone
-  // forgot to clock out of, by setting its actual clock-out time.
-  onCorrectClockOut: (entryId: string, newClockOut: number) => void;
+  /**
+   * OWNER ONLY: fix a shift someone forgot to clock out of.
+   *
+   * It was owner + manager, under payroll.manage. Absent for anyone else, and
+   * absence is how the control disappears — the wrench is not rendered and the
+   * roster around it still works, rather than the screen erroring on a prop
+   * that is no longer passed.
+   */
+  onCorrectClockOut?: (entryId: string, newClockOut: number) => void;
   /**
    * OWNER ONLY ('payroll.editShifts' — see services/rbac.ts and types.ts): fix
    * a shift's clock-in, clock-out and breaks from the row where the mistake is
@@ -135,7 +153,7 @@ const fmtElapsed = (ms: number): string => {
 };
 
 export const TimeClockView: React.FC<Props> = ({
-  me, users, entries, payPeriods, payPeriodApprovals, payCycle, payAnchorISO, canManagePayroll, canMarkPaid,
+  me, users, entries, payPeriods, payPeriodApprovals, payCycle, payAnchorISO, canManagePayroll, canViewShiftRoster = false, canMarkPaid,
   onClockIn, onClockOut, onStartBreak, onEndBreak, onApprovePeriod, onApproveAllPeriod, onMarkPaid, onUnmarkPaid, onCorrectClockOut, onOpenUsers,
   canEditShifts = false, onEditShift,
   staffBonuses = [], canAddBonus = false, onSaveBonus, onDeleteBonus, paidBreakRule = [],
@@ -254,11 +272,15 @@ export const TimeClockView: React.FC<Props> = ({
 
       {/* --- Daily hours (owner/manager) ---------------------------------- */}
       {/* One store or both, for everything below (multi-store stage 3). */}
-      {canManagePayroll && visibleStores.length > 1 && (
+      {(canManagePayroll || canViewShiftRoster) && visibleStores.length > 1 && (
         <StoreScope stores={visibleStores} value={storeFilter} onChange={setStoreFilter} />
       )}
 
-      {canManagePayroll && <DailyHours users={users} entries={scopedEntries} allEntries={entries} now={now} onCorrectClockOut={onCorrectClockOut} canEditShifts={canEditShifts} onEditShift={onEditShift} paidBreakRule={paidBreakRule} zone={shopTimeZone} longShiftHours={longShiftHours} />}
+      {/* THE FLOOR ROSTER STAYS FOR A MANAGER. Its correction controls do
+          not: `onCorrectClockOut` and `onEditShift` are both undefined for
+          anyone but the owner (App.tsx), so the wrench and the pencil simply
+          do not render — the screen shows less rather than erroring. */}
+      {(canManagePayroll || canViewShiftRoster) && <DailyHours users={users} entries={scopedEntries} allEntries={entries} now={now} onCorrectClockOut={onCorrectClockOut} canEditShifts={canEditShifts} onEditShift={onEditShift} paidBreakRule={paidBreakRule} zone={shopTimeZone} longShiftHours={longShiftHours} />}
 
       {/* --- Payroll summary (owner/manager) ------------------------------ */}
       {canManagePayroll && (
@@ -808,7 +830,7 @@ const CorrectedMarker: React.FC<{ entry: TimeEntry; zone?: string }> = ({ entry,
   </span>
 );
 
-const DailyHours: React.FC<{ users: AppUser[]; entries: TimeEntry[]; allEntries: TimeEntry[]; now: number; onCorrectClockOut: (entryId: string, newClockOut: number) => void; canEditShifts?: boolean; onEditShift?: (entryId: string, edit: ShiftEdit, note: string) => void; paidBreakRule?: PaidBreakRule; zone?: string; longShiftHours?: number }> = ({ users, entries, allEntries, now, onCorrectClockOut, canEditShifts = false, onEditShift, paidBreakRule = [], zone, longShiftHours = DEFAULT_LONG_SHIFT_HOURS }) => {
+const DailyHours: React.FC<{ users: AppUser[]; entries: TimeEntry[]; allEntries: TimeEntry[]; now: number; onCorrectClockOut?: (entryId: string, newClockOut: number) => void; canEditShifts?: boolean; onEditShift?: (entryId: string, edit: ShiftEdit, note: string) => void; paidBreakRule?: PaidBreakRule; zone?: string; longShiftHours?: number }> = ({ users, entries, allEntries, now, onCorrectClockOut, canEditShifts = false, onEditShift, paidBreakRule = [], zone, longShiftHours = DEFAULT_LONG_SHIFT_HOURS }) => {
   // The date pickers and the range filter work in SHOP dates, so a row
   // cannot appear under a date outside the range the reader selected — which
   // is what happens the moment display and filtering use different zones.
@@ -961,17 +983,25 @@ const DailyHours: React.FC<{ users: AppUser[]; entries: TimeEntry[]; allEntries:
                                   screen refused. Same gate as Daily Hours itself,
                                   no new permission, and the write still goes
                                   through correctClockOut so the original value and
-                                  who changed it are kept. */}
-                              <button onClick={() => { setEditing(null); setFixing(fixing === e.id ? null : e.id); }}
-                                title={isClockedIn(e) ? 'Fix clock-out' : 'Correct this clock-out'}
-                                className="p-0.5 text-slate-400 hover:text-indigo-600"><Wrench className="w-3.5 h-3.5" /></button>
+                                  who changed it are kept.
+
+                                  OWNER ONLY NOW. A manager held this under
+                                  payroll.manage; corrections are the owner's,
+                                  so the handler is simply not passed and the
+                                  wrench is not here. firestore.rules refuses
+                                  the write either way. */}
+                              {onCorrectClockOut && (
+                                <button onClick={() => { setEditing(null); setFixing(fixing === e.id ? null : e.id); }}
+                                  title={isClockedIn(e) ? 'Fix clock-out' : 'Correct this clock-out'}
+                                  className="p-0.5 text-slate-400 hover:text-indigo-600"><Wrench className="w-3.5 h-3.5" /></button>
+                              )}
                               {/* THE OWNER ALSO GETS THE FULL EDITOR HERE, beside
                                   the wrench rather than instead of it: the wrench
                                   is the one-field fast path for the common case (a
                                   forgotten clock-out), and it is also exactly what
-                                  a MANAGER keeps — unchanged, under payroll.manage.
-                                  The pencil is the clock-in/breaks editor, and it
-                                  is owner-only (payroll.editShifts). */}
+                                  the owner also had under payroll.manage. Both are
+                                  the owner's now; the pencil is the
+                                  clock-in/breaks editor (payroll.editShifts). */}
                               {canEditShifts && onEditShift && (
                                 <button onClick={() => { setFixing(null); setEditing(editing === e.id ? null : e.id); }}
                                   title="Edit this shift" aria-label="Edit this shift"
@@ -980,7 +1010,7 @@ const DailyHours: React.FC<{ users: AppUser[]; entries: TimeEntry[]; allEntries:
                             </span>
                           </td>
                         </tr>
-                        {fixing === e.id && (
+                        {fixing === e.id && onCorrectClockOut && (
                           <tr>
                             <td colSpan={singleDay ? 3 : 4} className="py-2">
                               <ClockOutFixer entry={e} now={now} zone={zone}

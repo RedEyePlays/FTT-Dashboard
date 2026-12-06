@@ -39,13 +39,26 @@ export type DeferredCollection =
  *   dropOffs           activeMemberOf              → every human role
  *   settlements        activeMemberOf              → every human role
  *   timeEntries        activeMemberOf (+ kiosk)    → every human role
- *   payPeriods         activeMemberOf              → every human role
- *   payPeriodApprovals activeMemberOf              → every human role
- *   staffBonuses       isManagerUp (+ own rows)    → owner / manager
+ *   payPeriods         isOwnerOf                   → owner
+ *   payPeriodApprovals isOwnerOf                   → owner
+ *   staffBonuses       isOwnerOf (+ own rows)      → owner
  *   kioskStaff         isManagerUp (+ the kiosk)   → owner / manager
  *
- * The two manager-up ones map to `payroll.manage`, which services/rbac.ts
- * grants to exactly owner and manager — the same pair `isManagerUp` names.
+ * THE PAYROLL THREE ARE OWNER-ONLY NOW. payroll.manage came out of the
+ * manager role (services/rbac.ts), and the rules moved with it — the two pay-
+ * period collections were `activeMemberOf`, which handed every human role a
+ * colleague's signed-off `hours`, `gross` and `rate`. A manager attaching a
+ * listener to any of the three would now be refused, so they do not attach:
+ * that is the difference between a screen that shows less and a console full
+ * of permission errors.
+ *
+ * kioskStaff is deliberately NOT one of them. It is a display name and a
+ * punch-PIN hash — no pay figure — and it is write-never from any client
+ * (the syncKioskStaff trigger maintains it from users/{uid}). A manager who
+ * already assigns kiosk PINs through `users.pin` needs to see the resulting
+ * roster to check the door works, which matters most at the store the owner
+ * is not standing in. So it is gated on `users.pin`, the permission that
+ * actually causes a roster to change, rather than on payroll.
  *
  * ON staffBonuses AND AN EMPLOYEE'S OWN ROWS: the rule also allows a member to
  * read a bonus whose userId is theirs, but a COLLECTION-WIDE list is evaluated
@@ -61,7 +74,10 @@ export type DeferredCollection =
  */
 export const canSubscribeTo = (role: Role | undefined, coll: DeferredCollection): boolean => {
   if (!role || role === 'kiosk') return false;
-  if (coll === 'staffBonuses' || coll === 'kioskStaff') return can(role, 'payroll.manage');
+  if (coll === 'staffBonuses' || coll === 'payPeriods' || coll === 'payPeriodApprovals') {
+    return can(role, 'payroll.manage');
+  }
+  if (coll === 'kioskStaff') return can(role, 'users.pin');
   return true;
 };
 
