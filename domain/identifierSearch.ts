@@ -122,8 +122,22 @@ export const LOCATION_LABEL: Record<ItemLocation, string> = {
 export const outsideFilterNote = (
   i: Pick<InventoryItem, 'kind' | 'soldDate' | 'deviceStatus'>,
   onScreen: boolean,
-): string | null =>
-  onScreen ? null : `Found in ${LOCATION_LABEL[locationOf(i)]} — outside your current filter.`;
+  /**
+   * The shop holding it, when that is WHY it is off screen (multi-store stage
+   * 6). The Inventory grid now shows one store by default, so "outside your
+   * current filter" would be true and useless: the person is holding the
+   * handset and needs told which building the record is filed under. Omitted
+   * for a row at the store already on screen, and in a single-store
+   * workspace, where naming the only shop explains nothing.
+   */
+  storeName?: string,
+): string | null => {
+  if (onScreen) return null;
+  const where = LOCATION_LABEL[locationOf(i)];
+  return storeName
+    ? `At ${storeName}, in ${where} — not in this store's stock.`
+    : `Found in ${where} — outside your current filter.`;
+};
 
 /* ---------------- When nothing matched ---------------- */
 

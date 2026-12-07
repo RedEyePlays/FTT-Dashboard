@@ -422,6 +422,35 @@ export const scopeInventory = (
   ? inventory || []
   : byStore(inventory || [], scope, defaultLocationId).filter(i => !txnInvIds.has(i.id)));
 
+/**
+ * THE STOCK LIST A STORE'S INVENTORY SCREEN SHOWS.
+ *
+ * Deliberately NOT `scopeInventory` above, and the difference is the whole
+ * reason this exists: `scopeInventory` also drops every item a transaction
+ * line points at, because a REPORT that counted a device in one store and its
+ * sale in another would book the same sale twice. The Inventory grid is not a
+ * report. It has a Sold tab, and dropping sold devices would empty it.
+ *
+ * So this is the store filter and nothing else. The two still agree on the
+ * figure they are both asked for — "how much stock does this shop have" —
+ * because a stock count is of UNSOLD items (`held` in domain/analytics.ts) and
+ * anything with a transaction line against it is sold. They differ only on
+ * rows neither of them counts as stock.
+ *
+ * DEVICES IN TRANSIT STAY WITH THE SENDING STORE here too, for free, because
+ * `applySend` leaves `locationId` pointing at the sender until the other end
+ * confirms (see the comment on `scopeInventory`). The In Transit TAB is fed
+ * from the UNSCOPED list on purpose — "where is my stuff" is a question both
+ * ends of a transfer need answered, and a van is at neither shop.
+ */
+export const inventoryAtStore = (
+  inventory: InventoryItem[],
+  scope: StoreScope,
+  defaultLocationId: string,
+): InventoryItem[] => (isAllStores(scope)
+  ? inventory || []
+  : byStore(inventory || [], scope, defaultLocationId));
+
 /** Every inventory id any transaction line points at, across ALL stores. */
 export const allTxnInventoryIds = (transactions: SalesTransaction[]): Set<string> => {
   const ids = new Set<string>();

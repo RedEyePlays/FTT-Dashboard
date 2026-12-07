@@ -1,5 +1,5 @@
 import { useState, useMemo, useRef, useEffect } from 'react';
-import { InventoryItem, ItemKind, DeviceType, SalesTransaction, Customer, Repair, ListingPlatform, Offer } from '../types';
+import { InventoryItem, ItemKind, DeviceType, SalesTransaction, Customer, Repair, ListingPlatform, Offer, Location } from '../types';
 import { getPOSSettings, getStoreProfile } from '../components/SettingsModal';
 import { newId } from '../domain/ids';
 import { commitmentExcept, commitmentWarning, committedCounts } from '../domain/offers';
@@ -7,6 +7,8 @@ import { kindOf, getDeviceDisplayName } from '../domain/inventory';
 import { sameIdentifier, matchesRepairIdentifier } from '../domain/identifierSearch';
 import { isZeroPricedDevice as isZeroPricedLine, cartHasZeroPricedDevice, searchCheckoutInventory, salesBalanceOwing, mixedPaymentMismatch as computeMixedPaymentMismatch, taxAppliesForSale, costShareForLine, mixedSaleTax, taxableControlState, taxSummaryLabel } from '../domain/pos';
 import { hasListedElsewhere } from '../domain/listing';
+import { recordStore } from '../domain/storeScope';
+import { activeLocations, defaultLocation, locationName } from '../domain/locations';
 import { RepairSalePrefill, repairSalePrefill, isRepairOpen, matchesRepair, openRepairFor } from '../domain/repairs';
 import { printSalesReceipt, PAYMENT_METHOD_LABEL } from '../services/salesReceipt';
 import { PRINT_PREVIEW_BAR_STYLE, PRINT_PREVIEW_BAR_HTML } from '../services/printPreview';
@@ -146,11 +148,24 @@ interface Args {
   // shop gives on what it sells (domain/warranty.ts). Unset falls back to the
   // 90/0 defaults.
   warrantySettings?: WarrantySettings;
+  /**
+   * WHICH TILL THIS IS, for the other-store warning (multi-store stage 6).
+   *
+   * Inventory now shows one shop's stock by default, but Quick Sale's picker
+   * still searches every store — deliberately, because selling the other
+   * shop's phone is a real transaction: it is mid-transfer, or the customer is
+   * collecting there. What is not legitimate is doing it without knowing,
+   * promising a handset that is a half-hour drive away.
+   *
+   * Both unset in a single-store workspace, and the warning never fires.
+   */
+  locations?: Location[];
+  activeLocationId?: string;
 }
 
 const uid = newId;
 
-export function useCheckout({ inventory, customers = [], repairs = [], initialCustomer, onConsumeInitial, initialRepair, onConsumeInitialRepair, initialInventoryId, onConsumeInitialInventory, initialInventoryIds, onConsumeInitialInventoryBatch, initialOfferId, offers = [], onComplete, onGenerateSku, persist, floorSettings = {}, warrantySettings = {} }: Args) {
+export function useCheckout({ inventory, customers = [], repairs = [], initialCustomer, onConsumeInitial, initialRepair, onConsumeInitialRepair, initialInventoryId, onConsumeInitialInventory, initialInventoryIds, onConsumeInitialInventoryBatch, initialOfferId, offers = [], onComplete, onGenerateSku, persist, floorSettings = {}, warrantySettings = {}, locations = [], activeLocationId = '' }: Args) {
   const [cart, setCart] = useState<CartLine[]>([]);
   const [picker, setPicker] = useState<null | ItemKind>(null);
   const [search, setSearch] = useState('');
@@ -167,6 +182,9 @@ export function useCheckout({ inventory, customers = [], repairs = [], initialCu
   const [allowOpenRepairSale, setAllowOpenRepairSale] = useState(false);
   // Out-on-offer acknowledgement — see the safeguard below.
   const [allowOfferedSale, setAllowOfferedSale] = useState(false);
+  // Other-store acknowledgement — see the safeguard below. Same shape again:
+  // the sale is legitimate, selling it unknowingly is not.
+  const [allowOtherStoreSale, setAllowOtherStoreSale] = useState(false);
   // Sold devices that were flagged listed elsewhere, captured at the moment of
   // checkout so the confirmation screen can remind the seller to delist them —
   // guaranteed to surface at least once, independent of the Firestore write.
@@ -575,6 +593,43 @@ export function useCheckout({ inventory, customers = [], repairs = [], initialCu
   const hasOfferedDevice = offeredLines.length > 0;
   const blockedByOffered = hasOfferedDevice && !allowOfferedSale;
 
+  /**
+   * THE DEVICE IS AT THE OTHER SHOP (multi-store stage 6).
+   *
+   * Mississauga could always sell a phone sitting in Brampton, and still can:
+   * blocking it would break a genuine case — the handset is mid-transfer, or
+   * the customer is collecting at the other counter — and a refusal at the
+   * till turns a sale into a lost sale. So this is the same
+   * acknowledge-don't-block gate as the three above, and it NAMES THE SHOP,
+   * exactly as the open-repair gate names the ticket and the offer gate names
+   * the buyers. "Sell anyway" and it goes through.
+   *
+   * LIVE, NOT A SNAPSHOT, unlike `listedPlatforms` and `openRepairNumber`: a
+   * cart can sit in sessionStorage across a navigation while the device it
+   * holds is received at this store, and a snapshot would go on warning about
+   * a phone now on the shelf in front of them. Read off `inventory` the same
+   * way `offerCommitments` is, and for the same reason.
+   *
+   * Silent in a single-store workspace: with no second shop there is nothing
+   * to be at, and `activeLocationId` is '' anyway.
+   */
+  const storeDefaultId = useMemo(() => defaultLocation(locations)?.id || '', [locations]);
+  const multiStore = useMemo(
+    () => activeLocations(locations).length > 1 && !!activeLocationId,
+    [locations, activeLocationId],
+  );
+  const otherStoreLines = useMemo(() => {
+    if (!multiStore) return [];
+    return cart
+      .filter(l => l.kind === 'device' && !!l.inventoryId)
+      .map(l => ({ line: l, item: inventory.find(i => i.id === l.inventoryId) }))
+      .filter((x): x is { line: CartLine; item: InventoryItem } => !!x.item)
+      .filter(x => recordStore(x.item, storeDefaultId) !== activeLocationId)
+      .map(x => ({ line: x.line, storeName: locationName(locations, recordStore(x.item, storeDefaultId)) }));
+  }, [cart, inventory, multiStore, storeDefaultId, activeLocationId, locations]);
+  const hasOtherStoreDevice = otherStoreLines.length > 0;
+  const blockedByOtherStore = hasOtherStoreDevice && !allowOtherStoreSale;
+
   // FLOOR PRICE (domain/priceFloor.ts). Staff cannot see cost, so nothing tells
   // them a device is going out below what the shop paid for it.
   //
@@ -823,7 +878,7 @@ export function useCheckout({ inventory, customers = [], repairs = [], initialCu
   // stale state twice.
   const handleCheckout = async () => {
     if (isSubmittingRef.current) return;
-    if (cart.length === 0 || blockedByZeroPrice || blockedByListedElsewhere || blockedByOpenRepair || blockedByOffered || mixedPaymentMismatch) return;
+    if (cart.length === 0 || blockedByZeroPrice || blockedByListedElsewhere || blockedByOpenRepair || blockedByOffered || blockedByOtherStore || mixedPaymentMismatch) return;
     isSubmittingRef.current = true;
     setIsSubmitting(true);
     try {
@@ -1139,6 +1194,7 @@ export function useCheckout({ inventory, customers = [], repairs = [], initialCu
     isZeroPricedDevice, hasZeroPricedDevice, allowZeroPrice, setAllowZeroPrice, blockedByZeroPrice,
     hasListedElsewhereDevice, allowListedElsewhereSale, setAllowListedElsewhereSale, blockedByListedElsewhere, delistReminders,
     hasOpenRepairDevice, openRepairLines, allowOpenRepairSale, setAllowOpenRepairSale, blockedByOpenRepair,
+    hasOtherStoreDevice, otherStoreLines, allowOtherStoreSale, setAllowOtherStoreSale, blockedByOtherStore,
     hasOfferedDevice, offeredLines, allowOfferedSale, setAllowOfferedSale, blockedByOffered,
     // Floor price + the per-line helpers the till renders.
     belowFloorLines, isBelowFloorLine, hasNoCostRecorded, targetPriceOf,

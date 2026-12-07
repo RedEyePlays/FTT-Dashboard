@@ -106,6 +106,31 @@ describe('locationOf / outsideFilterNote', () => {
   it('says nothing when the item is already on screen', () => {
     expect(outsideFilterNote(dev(), true)).toBeNull();
   });
+
+  /**
+   * STAGE 6. The Inventory grid now shows one store by default, so "outside
+   * your current filter" became true and useless: the person is holding the
+   * handset and needs told which building its record is filed under. This is
+   * the note that stops the same phone being entered twice.
+   */
+  it('NAMES THE SHOP when the store filter is why it is off screen', () => {
+    expect(outsideFilterNote(dev(), false, 'Brampton'))
+      .toBe("At Brampton, in In stock — not in this store's stock.");
+  });
+  it('and still says which section, so both answers arrive together', () => {
+    const sold = dev({ soldDate: '2026-02-02', deviceStatus: 'sold' });
+    expect(outsideFilterNote(sold, false, 'Brampton'))
+      .toBe("At Brampton, in Sold — not in this store's stock.");
+    expect(outsideFilterNote(acc(), false, 'Mississauga'))
+      .toBe("At Mississauga, in Accessories — not in this store's stock.");
+  });
+  it('a store name changes nothing for a row already on screen', () => {
+    expect(outsideFilterNote(dev(), true, 'Brampton')).toBeNull();
+  });
+  it('and omitting it leaves the single-store wording exactly as it was', () => {
+    expect(outsideFilterNote(dev(), false)).toBe('Found in In stock — outside your current filter.');
+    expect(outsideFilterNote(dev(), false, '')).toBe('Found in In stock — outside your current filter.');
+  });
 });
 
 describe('matchesRepairIdentifier', () => {
