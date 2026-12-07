@@ -44,7 +44,11 @@ import {
 import { TransferModal } from './TransferModal';
 import { InTransitPanel } from './InTransitPanel';
 import { actableStores, canSendFrom, checkSend, transferFor, transitLabel } from '../domain/transfers';
-import { locationName } from '../domain/locations';
+import { activeLocations, defaultLocation, locationName } from '../domain/locations';
+import {
+  ALL_STORES_SCOPE, StoreScope, inventoryAtStore, isAllStores, recordStore,
+} from '../domain/storeScope';
+import { StoreScopePicker } from './StoreScopePicker';
 import { getDeviceDisplayName, priceFieldFor } from '../domain/inventory';
 import {
   isDerivedCostColumn, isCostEntryField, costAccessFor, RECORDED_LABEL, stripCostFields,
@@ -123,7 +127,17 @@ interface Props {
   locations?: Location[];
   transfers?: InventoryTransfer[];
   me?: AppUser | null;
-  /** The store this terminal is working at — where a send goes FROM. */
+  /**
+   * The store this terminal is working at — where a send goes FROM, and now
+   * ALSO WHICH STOCK THE GRID SHOWS BY DEFAULT (multi-store stage 6).
+   *
+   * This screen was the last one still showing every shop's stock to
+   * everybody: with one store that was invisible, with two it is wrong. It is
+   * scoped through the ACTIVE STORE rather than the viewer's `locationIds`, so
+   * switching stores changes this grid the same way it changes every other
+   * scoped screen, and so the owner — who is permitted everywhere — gets one
+   * shop by default instead of both.
+   */
   activeLocationId?: string;
   onSendTransfer?: (input: { toLocationId: string; items: InventoryItem[]; note?: string; overriddenIds: string[] }) => void | Promise<unknown>;
   onReceiveTransfer?: (transfer: InventoryTransfer) => void;
@@ -558,6 +572,59 @@ const PhotoThumb: React.FC<{ item: InventoryItem; onClick: () => void }> = ({ it
 export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activity, auditLogs = [], canViewCost = false, userId, section, onSelectSection, onSave, workspaceId, currentUserId, onFindStockPhoto, deviceWarrantyDays, onUpdate, onDelete, onGenerateSku, previewSku, onSeed, repairs = [], customers, onCreateCustomer, onCreateRepair, onOpenRepair, notes, noteRole, onOpenNote, onSellSelection,
   locations = [], transfers = [], me, activeLocationId = '',
   onSendTransfer, onReceiveTransfer, onCancelTransfer }) => {
+  /* ===================================================================== *
+   * WHOSE STOCK THIS GRID IS SHOWING (multi-store stage 6)
+   *
+   * `inventory` is, and stays, THE WHOLE WORKSPACE. Scoping the prop would
+   * have been one line and would have broken the thing that matters most
+   * here: a SKU or an IMEI must be found wherever the device is. The SKU
+   * counter is workspace-wide (one sequence per prefix on the meta doc, see
+   * services/firestoreDb.ts), so FTT-000438 is one device in one place — and
+   * a scoped lookup that answers "nothing" is worse than no lookup at all,
+   * because the member of staff concludes the phone does not exist and adds
+   * it again. Now the same handset is two rows, two SKUs and two costs.
+   *
+   * So the scope is applied to the GRID AND ITS COUNTS (`scoped`), and these
+   * deliberately keep reading the full list:
+   *   • `scanHits` / the off-screen hit banner — finds it at the other store
+   *     and now NAMES that store;
+   *   • `resolveBatch` (Scan adds, Paste list) — both resolve existing items;
+   *   • `ItemFormModal`'s `inventory` — the IMEI duplicate guard;
+   *   • the In Transit tab and its panel — a van is at neither shop, and both
+   *     ends need to see it;
+   *   • the selection helpers, because a pasted batch can hold a row this
+   *     grid is not currently showing.
+   * ===================================================================== */
+  const defaultLocationId = useMemo(() => defaultLocation(locations)?.id || '', [locations]);
+  /**
+   * Can this grid be unscoped at all? Only once the workspace really has two
+   * shops. Not gated on the viewer's roster: Inventory shows everybody
+   * everything today, and this change moves the DEFAULT VIEW, never what
+   * anyone may reach. Someone at Mississauga asked "do you have a 128GB
+   * iPhone 12?" has to be able to answer "not here, Brampton has two" — a
+   * hard wall turns that into a lost sale, and into a duplicate row.
+   */
+  const multiStore = useMemo(() => activeLocations(locations).length > 1 && !!activeLocationId, [locations, activeLocationId]);
+  /**
+   * ALL STORES IS A VIEW CHOICE, NOT AN ACTIVE STORE.
+   *
+   * `useActiveStore` always resolves to a real shop, so "see everything"
+   * cannot be expressed by moving the active store — and it must not be,
+   * because the active store is a physical fact about which till this iPad
+   * writes to (hooks/useActiveStore.ts). Holding it as a local toggle means
+   * switching stores in the header moves this grid for free.
+   */
+  const [showAllStores, setShowAllStores] = useState(false);
+  const invScope: StoreScope = showAllStores && multiStore ? ALL_STORES_SCOPE : activeLocationId;
+  const scoped = useMemo(
+    () => (multiStore ? inventoryAtStore(inventory, invScope, defaultLocationId) : inventory),
+    [inventory, invScope, defaultLocationId, multiStore],
+  );
+  /** Which shop holds a row — for the off-screen hit note and the store column. */
+  const storeNameOf = (i: InventoryItem) => locationName(locations, recordStore(i, defaultLocationId));
+  /** Is this row at a DIFFERENT shop from the one the grid is filtered to? */
+  const outOfScope = (i: InventoryItem) =>
+    multiStore && !isAllStores(invScope) && recordStore(i, defaultLocationId) !== invScope;
   /**
    * THE REPAIR LOOKUPS, INDEXED ONCE PER DATA CHANGE RATHER THAN PER ROW.
    *
@@ -725,19 +792,31 @@ export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activi
   // (domain/deviceSpecs.ts's inTab) — so a tab's badge can never disagree with
   // what opening it shows. Sold crosses the device tabs: a sold laptop is
   // counted under Sold and not under Laptops.
+  //
+  // THE COUNTS FOLLOW THE STORE FILTER, all but one. "Phones 247" over a grid
+  // holding 112 of them would make the tabs the new lie, so they are counted
+  // off `scoped`. IN TRANSIT IS THE EXCEPTION and it is deliberate: that tab
+  // is fed from the unscoped list because a device in a van is on neither
+  // store's shelf and both ends need to see it, so its badge is counted the
+  // same way the tab is filled. Scoping one and not the other is what would
+  // make them disagree.
   const counts = useMemo(() => ({
-    all: inventory.length,
-    phones: inventory.filter(i => inTab(i, 'phones')).length,
-    laptops: inventory.filter(i => inTab(i, 'laptops')).length,
-    accessories: inventory.filter(i => inTab(i, 'accessories')).length,
-    other: inventory.filter(i => inTab(i, 'other')).length,
+    all: scoped.length,
+    phones: scoped.filter(i => inTab(i, 'phones')).length,
+    laptops: scoped.filter(i => inTab(i, 'laptops')).length,
+    accessories: scoped.filter(i => inTab(i, 'accessories')).length,
+    other: scoped.filter(i => inTab(i, 'other')).length,
     intransit: inventory.filter(i => inTab(i, 'intransit')).length,
-    sold: inventory.filter(i => inTab(i, 'sold')).length,
-    lowstock: inventory.filter(isLow).length,
-  }), [inventory]);
+    sold: scoped.filter(i => inTab(i, 'sold')).length,
+    lowstock: scoped.filter(isLow).length,
+  }), [scoped, inventory]);
 
   // The searchable text for every row, built ONCE per inventory list rather
   // than re-reading seven fields off every row on every keystroke.
+  //
+  // Built over the FULL list, not `scoped`: the In Transit tab is unscoped and
+  // its rows must still answer a search, and an index that depended on the
+  // store filter would be rebuilt every time somebody toggled it.
   const searchIndex = useMemo(() => buildSearchIndex(inventory, getDeviceDisplayName), [inventory]);
   const words = useMemo(() => queryWords(appliedQuery), [appliedQuery]);
 
@@ -772,8 +851,12 @@ export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activi
 
   // All devices matching the query + status filter — the shared base for both the
   // Devices ("in stock") view and the Sold view.
-  const deviceRows = useMemo(() => {
-    let r = inventory.filter(i => kindOf(i) === 'device' && matchesQuery(i));
+  //
+  // Lifted out of the memo so the SAME query, filter and sort can be applied
+  // to two different lists: the store-scoped grid, and the unscoped one the In
+  // Transit tab needs. Two pipelines, one set of rules.
+  const devicePipeline = (list: InventoryItem[]) => {
+    let r = list.filter(i => kindOf(i) === 'device' && matchesQuery(i));
     if (statusFilter === FLAG_STALE_REPAIR) r = r.filter(i => isStalePendingRepair(i, repairs, Date.now()));
     else if (statusFilter === FLAG_ORPHANED_REPAIR) r = r.filter(i => isOrphanedPendingRepair(i, repairs));
     else if (statusFilter !== 'all') r = r.filter(i => i.deviceStatus === statusFilter);
@@ -782,7 +865,11 @@ export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activi
     // this via applySort.
     r = r.sort((a, b) => (a.date || '').localeCompare(b.date || ''));
     return applySort(r, DEVICE_COLS);
-  }, [inventory, repairs, appliedQuery, statusFilter, sort]);
+  };
+  const deviceRows = useMemo(
+    () => devicePipeline(scoped),
+    [scoped, repairs, appliedQuery, statusFilter, sort],
+  );
   // Devices tab = current stock only: once a device is sold it drops out of here
   // and lives only under the Sold tab.
   const devices = useMemo(() => deviceRows.filter(i => !isSold(i)), [deviceRows]);
@@ -796,11 +883,21 @@ export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activi
   // whole time (domain/transfers.ts). Its own tab rather than a marker among
   // sellable stock — a marker gets missed and the device gets promised to a
   // customer.
-  const inTransit = useMemo(() => devices.filter(i => inTab(i, 'intransit')), [devices]);
+  //
+  // FED FROM THE UNSCOPED LIST, unchanged by stage 6. `applySend` leaves
+  // `locationId` on the SENDER until the other end confirms, so a store filter
+  // would show the van to the shop that despatched it and hide it from the one
+  // waiting for it — which is precisely the end that needs to know. "Where is
+  // my stuff" and "what can I sell today" are different questions; this tab
+  // answers the first one for both stores.
+  const inTransit = useMemo(
+    () => devicePipeline(inventory).filter(i => !isSold(i) && inTab(i, 'intransit')),
+    [inventory, repairs, appliedQuery, statusFilter, sort],
+  );
   const accessories = useMemo(() => {
-    let r = inventory.filter(i => kindOf(i) === 'accessory' && matchesQuery(i)).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    let r = scoped.filter(i => kindOf(i) === 'accessory' && matchesQuery(i)).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
     return applySort(r, ACCESSORY_COLS);
-  }, [inventory, appliedQuery, sort]);
+  }, [scoped, appliedQuery, sort]);
 
   const soldDevices = deviceRows.filter(isSold);
   const lowAccessories = accessories.filter(isLow);
@@ -809,9 +906,27 @@ export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activi
   const activeKind: 'device' | 'accessory' = tabKind(page);
   // Memoised: a fresh array here is a fresh `cols` prop on every row, which
   // is a guaranteed memo miss for all fifty of them.
+  /**
+   * A STORE COLUMN, BUT ONLY IN THE COMBINED VIEW.
+   *
+   * In the scoped view every row is at the store named above the grid, so a
+   * column repeating it 50 times is noise. In the combined view it is the
+   * answer to the question the view exists for — "not here, Brampton has two"
+   * — and without it the rows are indistinguishable. Also shown on the In
+   * Transit tab, which is combined whatever the filter says.
+   */
+  const storeCol: Col = useMemo(() => ({
+    key: '__store', label: 'Store', type: 'computed', w: 112, min: 70, max: 180,
+    readOnly: true, emphasis: 'muted',
+    compute: storeNameOf, sortVal: i => storeNameOf(i).toLowerCase(),
+  }), [locations, defaultLocationId]);
+  const showStoreCol = multiStore && (isAllStores(invScope) || page === 'intransit');
   const activeCols = useMemo(
-    () => visibleCols(activeKind === 'device' ? DEVICE_COLS : ACCESSORY_COLS, canViewCost),
-    [activeKind, canViewCost],
+    () => {
+      const base = visibleCols(activeKind === 'device' ? DEVICE_COLS : ACCESSORY_COLS, canViewCost);
+      return showStoreCol ? [...base, storeCol] : base;
+    },
+    [activeKind, canViewCost, showStoreCol, storeCol],
   );
   // SOLD IS ONE TAB FOR EVERYTHING SOLD, phones and laptops together, with its
   // own type filter inside it — because "what did we sell" is the question, not
@@ -1031,6 +1146,11 @@ export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activi
 
   // Junk left over from the old behaviour. Listed for the owner to review —
   // NEVER auto-deleted (domain/blankRows.ts).
+  //
+  // NOT store-scoped, on purpose. A blank row has no `locationId`, so scoping
+  // would file every one of them under the default store and let the other
+  // shop's view report the workspace clean. This is a cleanup tool, not a
+  // stock figure, and it is better over-inclusive.
   const [showCleanup, setShowCleanup] = useState(false);
   const junk = useMemo(() => blankRows(inventory), [inventory]);
   // The draft is shown at the top of the table it belongs to, and nowhere else.
@@ -1528,12 +1648,51 @@ export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activi
         <span className="text-sm text-slate-400">{activeRows.length}</span>
       </div>
 
+      {/* WHOSE STOCK THIS IS, IN THE SAME CONTROL THE MONEY SCREENS USE.
+          The Filters menu was the obvious home and is the wrong one twice
+          over: it only renders on the device stock tabs, so Accessories and
+          Sold would have had no way to change the filter they were obeying;
+          and a setting folded behind a menu is exactly the shape of thing
+          that gets left on and forgotten, while EVERY COUNT ON THIS SCREEN
+          depends on it. StoreScopePicker is already the shop's answer to
+          "this is not a caption, this is which shop you are looking at" —
+          see its own comment — so the Inventory grid uses it rather than
+          inventing a second vocabulary for the same idea.
+
+          Its money caveat is suppressed: that text is about profit before
+          company overhead, which has nothing to do with a stock list. */}
+      {multiStore && (
+        <div className="-mt-1">
+          <StoreScopePicker
+            scope={invScope}
+            choices={[activeLocationId, ALL_STORES_SCOPE]}
+            locations={locations}
+            showNote={false}
+            onChange={s => setShowAllStores(isAllStores(s))}
+          />
+          <p className="text-xs text-slate-400 mt-1.5">
+            {isAllStores(invScope)
+              ? 'Every store’s stock together — the Store column says which shop holds each row. Counts below are company-wide.'
+              : `Only stock at ${locationName(locations, activeLocationId)}. Scan or search a SKU or IMEI to find a device at the other store.`}
+          </p>
+        </div>
+      )}
+
       {/* SOLD CROSSES THESE TABS, and that is the one thing about this layout
           somebody could lose a device over: a laptop that sold is in Sold and
           NOT in Laptops. Said on screen rather than left to be worked out. */}
       {isDeviceStockTab && (
         <p className="text-xs text-slate-400 -mt-2">
-          In stock here only — anything sold moves to the{' '}
+          {/* "HERE" NOW MEANS HERE. This line said `here` and meant the whole
+              company, which is the small version of the bug this change is
+              about: with one shop it was true, with two it was a claim the
+              screen could not back up. */}
+          {multiStore
+            ? (isAllStores(invScope)
+              ? 'In stock at every store'
+              : `In stock at ${locationName(locations, activeLocationId)}`)
+            : 'In stock here only'}
+          {' — anything sold moves to the '}
           <button onClick={() => setPage('sold')} className="underline font-medium hover:text-indigo-500">Sold tab</button>
           {counts.sold > 0 ? ` (${counts.sold})` : ''}
           {/* Multi-store stage 4: a device being moved between stores is on
@@ -1749,7 +1908,15 @@ export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activi
                     <span className="block text-sm font-medium text-amber-900 dark:text-amber-200 truncate">{getDeviceDisplayName(i)}</span>
                     <span className="block text-[11px] font-mono text-amber-700 dark:text-amber-400 truncate">{i.sku || i.imei || i.manufacturerBarcode}</span>
                   </span>
-                  <span className="text-[11px] text-amber-700 dark:text-amber-400 shrink-0">{outsideFilterNote(i, false)}</span>
+                  {/* NAMES THE SHOP when the store filter is why it is off
+                      screen. This banner is the whole reason `scanHits` still
+                      reads the unscoped list: the SKU counter is
+                      workspace-wide, so FTT-000438 is one device in one
+                      place, and a scoped lookup answering "nothing" is how
+                      the same handset ends up entered twice. */}
+                  <span className="text-[11px] text-amber-700 dark:text-amber-400 shrink-0">
+                    {outsideFilterNote(i, false, outOfScope(i) ? storeNameOf(i) : undefined)}
+                  </span>
                 </button>
               ))}
             </div>

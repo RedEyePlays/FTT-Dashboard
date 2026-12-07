@@ -1,5 +1,5 @@
 import React from 'react';
-import { InventoryItem, Customer, DeviceType, Repair, Offer } from '../types';
+import { InventoryItem, Customer, DeviceType, Repair, Offer, Location } from '../types';
 import { FloorSettings } from '../domain/priceFloor';
 import { WarrantySettings } from '../domain/warranty';
 import { RepairSalePrefill } from '../domain/repairs';
@@ -53,14 +53,24 @@ interface Props {
   floorSettings?: FloorSettings;
   // What the shop gives on what it sells (domain/warranty.ts).
   warrantySettings?: WarrantySettings;
+  /**
+   * WHICH TILL THIS IS (multi-store stage 6), for the other-store warning.
+   *
+   * The picker still searches EVERY store's stock — unlike the Inventory
+   * grid, which now defaults to one shop. Selling the other shop's phone is a
+   * real transaction and is not blocked; it is named. See useCheckout's
+   * other-store safeguard.
+   */
+  locations?: Location[];
+  activeLocationId?: string;
 }
 
 // Quick Sale = the desktop split-screen cart on ≥md, a step-based flow on phones.
 // Both share the same checkout logic (hooks/useCheckout) — no duplicated business
 // logic; only the presentation differs, and only one renders at a time.
-export const QuickSaleView: React.FC<Props> = ({ inventory, customers, repairs, initialCustomer, onConsumeInitial, initialRepair, onConsumeInitialRepair, initialInventoryId, onConsumeInitialInventory, initialInventoryIds, onConsumeInitialInventoryBatch, initialOfferId, offers, onSellCart, canViewProfit = true, onGenerateSku, cashDrawer, storeLabel, onOpenDrawer, onLogCash, onCloseDrawer, onCorrectFloat, reconciledToday, onCartDirtyChange, persist, floorSettings, warrantySettings }) => {
+export const QuickSaleView: React.FC<Props> = ({ inventory, customers, repairs, initialCustomer, onConsumeInitial, initialRepair, onConsumeInitialRepair, initialInventoryId, onConsumeInitialInventory, initialInventoryIds, onConsumeInitialInventoryBatch, initialOfferId, offers, onSellCart, canViewProfit = true, onGenerateSku, cashDrawer, storeLabel, onOpenDrawer, onLogCash, onCloseDrawer, onCorrectFloat, reconciledToday, onCartDirtyChange, persist, floorSettings, warrantySettings, locations, activeLocationId }) => {
   const isMobile = useIsMobile();
-  const common = { inventory, customers, repairs, initialCustomer, onConsumeInitial, initialRepair, onConsumeInitialRepair, initialInventoryId, onConsumeInitialInventory, initialInventoryIds, onConsumeInitialInventoryBatch, initialOfferId, offers, canViewProfit, onGenerateSku, onDirtyChange: onCartDirtyChange, persist, floorSettings, warrantySettings } as const;
+  const common = { inventory, customers, repairs, initialCustomer, onConsumeInitial, initialRepair, onConsumeInitialRepair, initialInventoryId, onConsumeInitialInventory, initialInventoryIds, onConsumeInitialInventoryBatch, initialOfferId, offers, canViewProfit, onGenerateSku, onDirtyChange: onCartDirtyChange, persist, floorSettings, warrantySettings, locations, activeLocationId } as const;
   const checkout = isMobile
     ? <MobileCheckout {...common} onComplete={onSellCart} />
     : <CartSaleView {...common} onComplete={onSellCart} />;

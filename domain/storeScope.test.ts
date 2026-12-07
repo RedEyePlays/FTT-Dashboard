@@ -12,6 +12,7 @@ import {
   inTransitValue, isAllStores, recordStore, resolveScope, saleStore, scopeAnalyticsInput,
   scopeBonuses, scopeCaveat, scopeExpenses, scopeHeading, scopeLabel, scopePayPeriods,
   scopeProfitLossInput, indexInventory, untaggedExpenses, visibleScopesFor,
+  inventoryAtStore, scopeInventory, allTxnInventoryIds,
 } from './storeScope';
 
 /**
@@ -551,5 +552,77 @@ describe('an untagged record reads as the default store', () => {
     };
     expect(scopeProfitLossInput(input, BRAMPTON, ctx).cashReconciliations.map(r => r.id)).toEqual(['a']);
     expect(scopeProfitLossInput(input, MISSY, ctx).settlements.map(s => s.id)).toEqual(['s2']);
+  });
+});
+
+/* ===================================================================== *
+ * STAGE 6: THE STOCK LIST A STORE'S INVENTORY SCREEN SHOWS
+ *
+ * `inventoryAtStore` exists because `scopeInventory` cannot be used for the
+ * grid, and the difference between them is the only interesting thing about
+ * it. These pin both halves: that they DIFFER where they must, and that they
+ * AGREE on the figure both are asked for.
+ * ===================================================================== */
+
+describe('inventoryAtStore — the grid’s filter', () => {
+  const atBram = dev({ id: 'b1', locationId: BRAMPTON });
+  const atMissy = dev({ id: 'm1', locationId: MISSY });
+  const untagged = dev({ id: 'u1' });
+  const soldAtMissy = dev({ id: 's1', locationId: MISSY, soldDate: '2026-07-20', salePrice: 400 });
+  const all = [atBram, atMissy, untagged, soldAtMissy];
+
+  it('keeps one store’s rows and drops the other’s', () => {
+    expect(inventoryAtStore(all, MISSY, BRAMPTON).map(i => i.id)).toEqual(['m1', 's1']);
+    expect(inventoryAtStore(all, BRAMPTON, BRAMPTON).map(i => i.id)).toEqual(['b1', 'u1']);
+  });
+
+  it('an untagged row belongs to the DEFAULT store, like every other record', () => {
+    expect(inventoryAtStore([untagged], BRAMPTON, BRAMPTON).map(i => i.id)).toEqual(['u1']);
+    expect(inventoryAtStore([untagged], MISSY, BRAMPTON)).toEqual([]);
+  });
+
+  it('the combined scope is the whole list, untouched', () => {
+    expect(inventoryAtStore(all, ALL_STORES_SCOPE, BRAMPTON)).toBe(all);
+  });
+
+  it('and it survives an undefined list, as every other filter here does', () => {
+    expect(inventoryAtStore(undefined as unknown as InventoryItem[], MISSY, BRAMPTON)).toEqual([]);
+  });
+
+  it('IT KEEPS SOLD ROWS, WHICH IS WHY IT IS NOT scopeInventory', () => {
+    // The grid has a Sold tab. The report's filter drops anything a
+    // transaction line points at — correctly, or one sale would be counted in
+    // two stores — and that would empty the tab.
+    const txns = [tx({ id: 't1', lines: [{ kind: 'device', inventoryId: 's1', name: 'Phone', unitPrice: 400, quantity: 1 }] })];
+    const ids = allTxnInventoryIds(txns);
+    expect(scopeInventory(all, MISSY, BRAMPTON, ids).map(i => i.id)).toEqual(['m1']);
+    expect(inventoryAtStore(all, MISSY, BRAMPTON).map(i => i.id)).toEqual(['m1', 's1']);
+  });
+
+  it('…BUT THE TWO AGREE ON STOCK, so the grid and the Dashboard cannot disagree', () => {
+    // Stock is UNSOLD (`held` in domain/analytics.ts), and anything with a
+    // transaction line against it is sold. So the lists differ only in rows
+    // neither of them counts as stock — for every scope, including combined.
+    const txns = [tx({ id: 't1', lines: [{ kind: 'device', inventoryId: 's1', name: 'Phone', unitPrice: 400, quantity: 1 }] })];
+    const ids = allTxnInventoryIds(txns);
+    const held = (rows: InventoryItem[]) => rows.filter(i => !i.soldDate).map(i => i.id).sort();
+    for (const scope of [ALL_STORES_SCOPE, BRAMPTON, MISSY]) {
+      expect({ scope, held: held(inventoryAtStore(all, scope, BRAMPTON)) })
+        .toEqual({ scope, held: held(scopeInventory(all, scope, BRAMPTON, ids)) });
+    }
+  });
+
+  it('A DEVICE IN TRANSIT STAYS WITH THE SENDING STORE — unchanged, and for free', () => {
+    // `applySend` sets `inTransferId` and moves nothing: the asset sits on the
+    // books of the shop that still has it until the other end confirms. So it
+    // can never be on both stores' books, and it cannot drop out of the
+    // combined total.
+    const sent = dev({ id: 'v1', locationId: BRAMPTON, inTransferId: 'tr1' });
+    const rows = [sent, atMissy];
+    expect(inventoryAtStore(rows, BRAMPTON, BRAMPTON).map(i => i.id)).toEqual(['v1']);
+    expect(inventoryAtStore(rows, MISSY, BRAMPTON).map(i => i.id)).toEqual(['m1']);
+    expect(inventoryAtStore(rows, ALL_STORES_SCOPE, BRAMPTON)).toHaveLength(2);
+    // The same answer scopeInventory gives, which is the one the books use.
+    expect(scopeInventory(rows, BRAMPTON, BRAMPTON, new Set()).map(i => i.id)).toEqual(['v1']);
   });
 });

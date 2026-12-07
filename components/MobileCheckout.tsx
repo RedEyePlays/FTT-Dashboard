@@ -2,13 +2,13 @@ import React, { useEffect, useState, lazy, Suspense } from 'react';
 import {
   ScanLine, Search, Plus, Minus, Trash2, Smartphone, Package, Sparkles, ShoppingCart,
   User, Phone, Mail, ChevronLeft, CheckCircle, Banknote, CreditCard, Blend, Send,
-  Printer, RotateCcw, Eye, X, AlertTriangle, FileText, Wrench, History, HandCoins, Camera, Tag,
+  Printer, RotateCcw, Eye, X, AlertTriangle, FileText, Wrench, History, HandCoins, Camera, Tag, Store,
 } from 'lucide-react';
 // Lazy: pulls in the camera viewport/detection code only when actually opened
 // — the mobile checkout flow otherwise assumes a keyboard-wedge barcode
 // scanner gun (real POS hardware), so most sessions never touch this at all.
 const QRScanner = lazy(() => import('./QRScanner').then(m => ({ default: m.QRScanner })));
-import { InventoryItem, Customer, DeviceType, Repair, Offer } from '../types';
+import { InventoryItem, Customer, DeviceType, Repair, Offer, Location } from '../types';
 import { FloorSettings } from '../domain/priceFloor';
 import { WarrantySettings } from '../domain/warranty';
 import { RepairSalePrefill } from '../domain/repairs';
@@ -53,6 +53,13 @@ interface Props {
   floorSettings?: FloorSettings;
   // What the shop gives on what it sells (domain/warranty.ts).
   warrantySettings?: WarrantySettings;
+  /**
+   * WHICH TILL THIS IS (multi-store stage 6) — drives the other-store
+   * warning in useCheckout. Both unset in a single-store workspace, where
+   * the warning never fires.
+   */
+  locations?: Location[];
+  activeLocationId?: string;
 }
 
 const STEPS = ['Items', 'Cart', 'Customer', 'Payment', 'Done'];
@@ -460,6 +467,19 @@ export const MobileCheckout: React.FC<Props> = (props) => {
               <label className="flex items-center gap-2 mt-2 text-amber-800 dark:text-amber-300"><input type="checkbox" checked={cx.allowListedElsewhereSale} onChange={e => cx.setAllowListedElsewhereSale(e.target.checked)} className="rounded" /> Confirmed — not already sold elsewhere</label>
             </div>
           )}
+          {/* AT THE OTHER SHOP — warns and names it, never refuses. See the
+              same gate in CartSaleView and the safeguard in useCheckout. */}
+          {cx.hasOtherStoreDevice && (
+            <div className="bg-sky-50 dark:bg-sky-900/20 border border-sky-300 dark:border-sky-500/40 rounded-xl p-3 text-sm">
+              <p className="flex items-center gap-2 font-semibold text-sky-800 dark:text-sky-300"><Store className="w-4 h-4" /> At another store</p>
+              {cx.otherStoreLines.map(l => (
+                <p key={l.line.key} className="text-xs text-sky-700/80 dark:text-sky-300/80 mt-1">
+                  {l.line.name} is at {l.storeName}, not at this one — confirm it is being transferred, or that the customer is collecting it there.
+                </p>
+              ))}
+              <label className="flex items-center gap-2 mt-2 text-sky-800 dark:text-sky-300"><input type="checkbox" checked={cx.allowOtherStoreSale} onChange={e => cx.setAllowOtherStoreSale(e.target.checked)} className="rounded" /> Sell anyway</label>
+            </div>
+          )}
           {cx.hasOpenRepairDevice && (
             <div className="bg-orange-50 dark:bg-orange-900/20 border border-orange-300 dark:border-orange-500/40 rounded-xl p-3 text-sm">
               <p className="flex items-center gap-2 font-semibold text-orange-800 dark:text-orange-300"><Wrench className="w-4 h-4" /> Open repair ticket</p>
@@ -517,7 +537,7 @@ export const MobileCheckout: React.FC<Props> = (props) => {
         {step < 3 ? (
           <button onClick={next} disabled={!canNext} className="ml-auto px-6 py-3 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white rounded-xl text-sm font-semibold">Next</button>
         ) : (
-          <button onClick={cx.handleCheckout} disabled={cx.isSubmitting || cx.cart.length === 0 || cx.blockedByZeroPrice || cx.blockedByListedElsewhere || cx.blockedByOpenRepair || cx.blockedByOffered || cx.mixedPaymentMismatch} className="ml-auto px-6 py-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white rounded-xl text-sm font-semibold flex items-center gap-2"><CheckCircle className="w-4 h-4" /> {cx.isSubmitting ? 'Processing…' : cx.isLayaway ? 'Take Deposit' : 'Complete Sale'}</button>
+          <button onClick={cx.handleCheckout} disabled={cx.isSubmitting || cx.cart.length === 0 || cx.blockedByZeroPrice || cx.blockedByListedElsewhere || cx.blockedByOpenRepair || cx.blockedByOffered || cx.blockedByOtherStore || cx.mixedPaymentMismatch} className="ml-auto px-6 py-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white rounded-xl text-sm font-semibold flex items-center gap-2"><CheckCircle className="w-4 h-4" /> {cx.isSubmitting ? 'Processing…' : cx.isLayaway ? 'Take Deposit' : 'Complete Sale'}</button>
         )}
       </div>
 

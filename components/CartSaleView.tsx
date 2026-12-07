@@ -2,9 +2,9 @@ import React, { lazy, Suspense, useState } from 'react';
 import {
   ShoppingCart, Trash2, X, Search, User, Phone, FileText, Mail,
   Banknote, CreditCard, Blend, Send, CheckCircle, Package, Smartphone, ScanLine, History,
-  Printer, Eye, RotateCcw, QrCode, Sparkles, AlertTriangle, Wrench, HandCoins, Tag,
+  Printer, Eye, RotateCcw, QrCode, Sparkles, AlertTriangle, Wrench, HandCoins, Tag, Store,
 } from 'lucide-react';
-import { InventoryItem, Customer, DeviceType, Repair, Offer } from '../types';
+import { InventoryItem, Customer, DeviceType, Repair, Offer, Location } from '../types';
 import { FloorSettings, belowFloorGapLabel } from '../domain/priceFloor';
 import { WarrantySettings } from '../domain/warranty';
 import { RepairSalePrefill } from '../domain/repairs';
@@ -53,6 +53,13 @@ interface Props {
   floorSettings?: FloorSettings;
   // What the shop gives on what it sells (domain/warranty.ts).
   warrantySettings?: WarrantySettings;
+  /**
+   * WHICH TILL THIS IS (multi-store stage 6) — drives the other-store
+   * warning in useCheckout. Both unset in a single-store workspace, where
+   * the warning never fires.
+   */
+  locations?: Location[];
+  activeLocationId?: string;
 }
 
 // Desktop split-screen Quick Sale. All state / pricing / checkout logic lives in
@@ -90,6 +97,7 @@ export const CartSaleView: React.FC<Props> = (props) => {
     isZeroPricedDevice, hasZeroPricedDevice, allowZeroPrice, setAllowZeroPrice, blockedByZeroPrice,
     hasListedElsewhereDevice, allowListedElsewhereSale, setAllowListedElsewhereSale, blockedByListedElsewhere, delistReminders,
     hasOpenRepairDevice, openRepairLines, allowOpenRepairSale, setAllowOpenRepairSale, blockedByOpenRepair,
+    hasOtherStoreDevice, otherStoreLines, allowOtherStoreSale, setAllowOtherStoreSale, blockedByOtherStore,
     hasOfferedDevice, offeredLines, allowOfferedSale, setAllowOfferedSale, blockedByOffered,
     addDevice, addAccessory, updateLine, removeLine, num, addCustomItem, handleScan, handleCheckout, isSubmitting, reset, printReceipt, printInvoice, emailReceipt, soldDeviceRows,
     scanResults, addScanResult, repairMatches, addRepair,
@@ -596,6 +604,26 @@ export const CartSaleView: React.FC<Props> = (props) => {
           </div>
         )}
 
+        {/* THE DEVICE IS AT THE OTHER SHOP (multi-store stage 6). A warning
+            that names the shop, not a refusal: mid-transfer and
+            collect-at-the-other-counter are both real, and a till that says
+            no turns a sale into a lost sale. Same gate as the three around
+            it — tick it and the sale goes through. */}
+        {hasOtherStoreDevice && (
+          <div className="bg-sky-50 dark:bg-sky-900/20 border border-sky-300 dark:border-sky-500/40 rounded-xl p-3 text-sm">
+            <p className="flex items-center gap-2 font-semibold text-sky-800 dark:text-sky-300"><Store className="w-4 h-4" /> At another store</p>
+            {otherStoreLines.map(l => (
+              <p key={l.line.key} className="text-xs text-sky-700/80 dark:text-sky-300/80 mt-1">
+                {l.line.name} is at {l.storeName}, not at this one — confirm it is being transferred, or that the customer is collecting it there.
+              </p>
+            ))}
+            <label className="flex items-center gap-2 mt-2 text-sky-800 dark:text-sky-300 cursor-pointer">
+              <input type="checkbox" checked={allowOtherStoreSale} onChange={e => setAllowOtherStoreSale(e.target.checked)} className="rounded" />
+              Sell anyway
+            </label>
+          </div>
+        )}
+
         {hasOpenRepairDevice && (
           <div className="bg-orange-50 dark:bg-orange-900/20 border border-orange-300 dark:border-orange-500/40 rounded-xl p-3 text-sm">
             <p className="flex items-center gap-2 font-semibold text-orange-800 dark:text-orange-300"><Wrench className="w-4 h-4" /> Open repair ticket</p>
@@ -635,7 +663,7 @@ export const CartSaleView: React.FC<Props> = (props) => {
           <Printer className="w-3.5 h-3.5 text-slate-400" /> Print receipt on completion
         </label>
 
-        <button onClick={handleCheckout} disabled={isSubmitting || cart.length === 0 || blockedByZeroPrice || blockedByListedElsewhere || blockedByOpenRepair || blockedByOffered || mixedPaymentMismatch}
+        <button onClick={handleCheckout} disabled={isSubmitting || cart.length === 0 || blockedByZeroPrice || blockedByListedElsewhere || blockedByOpenRepair || blockedByOffered || blockedByOtherStore || mixedPaymentMismatch}
           className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold rounded-xl text-sm transition-colors flex items-center justify-center gap-2">
           <ShoppingCart className="w-4 h-4" /> {isSubmitting ? 'Processing…' : isLayaway ? `Take Deposit · ${money(cx.depositAmount)}` : `Complete Sale · ${money(totalPaid)}`}
         </button>

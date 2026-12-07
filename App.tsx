@@ -3856,6 +3856,10 @@ const App: React.FC = () => {
               */}
             <PcBuildsView
               builds={pcBuilds}
+              // UNSCOPED, judged and left that way (stage 6). A build's parts come
+              // from whatever the company owns: a tech sourcing a GPU from the other
+              // shop is the normal case, not an error, and the build then names the
+              // device it becomes. Scoping this would hide parts that exist.
               inventory={data}
               customers={customers}
               currentUserId={appUser.id}
@@ -4038,6 +4042,10 @@ const App: React.FC = () => {
               salesTransactions={salesTransactions}
               repairs={repairs}
               batches={repairBatches}
+              // UNSCOPED. A repair ticket already carries its own store and
+              // domain/storeScope.ts has scopeRepairs for the reports; this list is
+              // the device lookup behind a ticket, which must resolve wherever the
+              // handset is. Out of scope for this change either way.
               inventory={data}
               auditLogs={auditLogs}
               canViewProfit={allow('reports.profit.detailed')}
@@ -4084,6 +4092,9 @@ const App: React.FC = () => {
               onRecordPayment={handleRecordBatchPayment}
               onPrintAudit={handleRepairPrintAudit}
               sales={salesTransactions}
+              // UNSCOPED. A customer's history is the COMPANY's relationship with
+              // them — scoping it would hide a device they actually bought and have
+              // in their hand. Nothing here is a stock figure.
               inventory={data}
               builds={pcBuilds}
               canViewCost={allow('reports.profit.detailed')}
@@ -4138,6 +4149,9 @@ const App: React.FC = () => {
               ? (
                 <OffersView
                   offers={offers}
+                  // UNSCOPED, deliberately. A wholesale lot is legitimately built from
+                  // both shops' stock — that is most of what a lot IS — and the offer
+                  // already moves the devices through a transfer when it closes.
                   inventory={data}
                   canViewCost={allow('reports.profit.detailed')}
                   currentUserId={appUser.id}
@@ -4155,6 +4169,7 @@ const App: React.FC = () => {
           {view === 'pcbuilds' && allow('builds.manage') && (
             <PcBuildsView
               builds={pcBuilds}
+              // UNSCOPED, same reasoning as the technician's PcBuildsView above.
               inventory={data}
               customers={customers}
               currentUserId={appUser.id}
@@ -4187,6 +4202,10 @@ const App: React.FC = () => {
               initialData={editingItem} 
               onSave={handleSaveItem}
               onCancel={() => navigate('grid')}
+              // UNSCOPED, and this one matters. The bulk entry form resolves
+              // EXISTING devices, so a scoped list is the duplicate-row hazard
+              // again: not found at this store, entered a second time, one handset
+              // now two SKUs and two costs.
               inventory={data}
               canViewCost={allow('reports.profit.detailed')}
               customers={customers}
@@ -4253,6 +4272,17 @@ const App: React.FC = () => {
               warrantySettings={{ deviceWarrantyDays: settings.operations.deviceWarrantyDays, accessoryWarrantyDays: settings.operations.accessoryWarrantyDays }}
               canViewProfit={allow('reports.profit.detailed')}
               onGenerateSku={(deviceType) => handleGenerateSku('device', deviceType)}
+              // STILL `data` — EVERY STORE'S STOCK, deliberately (stage 6).
+              // Inventory's grid now defaults to this store, but the till's
+              // picker must not: Mississauga selling a phone that is in
+              // Brampton is a real transaction (it is mid-transfer, or the
+              // customer is collecting there), and a refusal at the counter
+              // turns a sale into a lost sale. These two props drive a
+              // warning that NAMES the shop instead — useCheckout's
+              // other-store safeguard, the same acknowledge-don't-block gate
+              // as $0 price, listed-elsewhere and open-repair.
+              locations={locations}
+              activeLocationId={activeLocationId}
               cashDrawer={allow('cash.log') ? todayDrawer : undefined}
               storeLabel={storeLabel}
               onOpenDrawer={allow('cash.log') ? () => setShowOpenDrawer(true) : undefined}

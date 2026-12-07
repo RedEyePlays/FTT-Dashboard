@@ -303,6 +303,15 @@ describe('WHAT EACH STAGE DID, AND DID NOT, CHANGE', () => {
       // A recurring template carries the tag its generated expenses get.
       'domain/expenses.ts', 'domain/expenses.test.ts',
       'components/reportsStoreScope.test.tsx',
+      // Stage 6: the Inventory grid shows ONE store's stock by default.
+      //
+      // It is on this list for its COMMENTS, which is worth saying out loud —
+      // it reads no row's `locationId` itself. Every store question it asks
+      // goes through `recordStore` / `inventoryAtStore`, and that is why
+      // `hooks/useCheckout.ts` (the till's other-store warning) is NOT here
+      // at all: it names no field either.
+      'components/InventoryView.tsx', 'components/InventoryView.storeScope.test.tsx',
+      'components/quickSaleOtherStore.test.tsx',
     ];
     const hits = execSync(
       "grep -rln 'locationId' --include=*.ts --include=*.tsx . | grep -v node_modules || true",
