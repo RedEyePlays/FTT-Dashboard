@@ -310,6 +310,15 @@ describe('WHAT EACH STAGE DID, AND DID NOT, CHANGE', () => {
       // goes through `recordStore` / `inventoryAtStore`, and that is why
       // `hooks/useCheckout.ts` (the till's other-store warning) is NOT here
       // at all: it names no field either.
+      // Stage 7: WRITING the field at creation. The stamp itself is one pure
+      // function — this is the module whose job is already "assert the
+      // authoritative fact onto a record, last, so a draft cannot override
+      // it", and the store is that kind of fact. App.tsx (already on this
+      // list) never assembles the field itself — it calls `stampStore` and
+      // reads the result back only to put it in the audit entry, which is
+      // what the per-path scan in domain/recordStore.stamp.test.ts checks.
+      'domain/attribution.ts', 'domain/attribution.test.ts',
+      'domain/recordStore.stamp.test.ts',
       'components/InventoryView.tsx', 'components/InventoryView.storeScope.test.tsx',
       'components/quickSaleOtherStore.test.tsx',
     ];

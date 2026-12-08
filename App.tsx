@@ -93,7 +93,7 @@ import { AppSettings } from './domain/settings';
 import { techUpdateRepair, findDevicePhoto } from './services/repairFunctions';
 import { deleteDevicePhotoObjects } from './services/devicePhotoUpload';
 import { setStaffPassword, createStaffUser } from './services/userFunctions';
-import { stampVoid, stampReturn, stampReconcile, stampSettlement, stampDropOffAccept, stampExpense } from './domain/attribution';
+import { stampVoid, stampReturn, stampReconcile, stampSettlement, stampDropOffAccept, stampExpense, stampStore } from './domain/attribution';
 import { useWorkspaceData } from './hooks/useWorkspaceData';
 import { newId, mkActivity } from './domain/ids';
 import { collectionFor, stockChange, applyDirectSale } from './domain/inventory';
@@ -978,8 +978,13 @@ const App: React.FC = () => {
   const handleSaveItem = async (raw: InventoryItem) => {
     // Entering an Actual sale price on the form records a direct sale (stamps
     // soldDate + marks sold) so it counts in reporting like a Quick Sale.
-    const item = applyDirectSale(raw);
-    const isNew = !dataRef.current.some(i => i.id === item.id);
+    // WHERE IT WAS TAKEN IN, on creation only (stage 7). `stampStore` leaves
+    // an existing id alone — a received device must keep the destination's —
+    // and `isNew` is the second lock on that: an EDIT of a device created
+    // before this shipped must not have today's shop written onto it, which
+    // would be the backfill this change deliberately refuses.
+    const isNew = !dataRef.current.some(i => i.id === raw.id);
+    const item = isNew ? stampStore(applyDirectSale(raw), activeLocationId) : applyDirectSale(raw);
     if (uid && (isNew ? allow('inventory.add') : allow('inventory.edit'))) {
       const outcome = await saveItemSettled(uid, collectionFor(item), item);
       if (isNew) { logActivity(`${item.sku || item.item || 'Item'} added${queuedSuffix(outcome === 'queued')}`); audit('inventory.add', collectionFor(item), item.id, undefined, item); }
@@ -1144,8 +1149,10 @@ const App: React.FC = () => {
     // Entering an Actual sale price records a direct sale (private sale, trade
     // show, …): stamp soldDate + mark sold so it leaves active stock and feeds
     // the dashboard/P&L the same way Quick Sale does.
-    const item = applyDirectSale(raw);
-    const isNew = !dataRef.current.some(i => i.id === item.id);
+    // Stamped on creation only — see handleSaveItem above for why `isNew`
+    // guards it rather than `stampStore` alone.
+    const isNew = !dataRef.current.some(i => i.id === raw.id);
+    const item = isNew ? stampStore(applyDirectSale(raw), activeLocationId) : applyDirectSale(raw);
     if (isNew ? !allow('inventory.add') : !allow('inventory.edit')) return;
     if (isNew) { logActivity(`${item.sku || item.item || 'Item'} added`); audit('inventory.add', collectionFor(item), item.id, undefined, item); }
     else audit('inventory.edit', collectionFor(item), item.id);
@@ -1186,7 +1193,8 @@ const App: React.FC = () => {
   const handleQuickPurchase = async (input: QuickPurchaseSaveInput) => {
     if (!uid || !allow('inventory.add')) throw new Error('You don\'t have permission to add inventory.');
     const sku = await handleGenerateSku('device');
-    const item = buildQuickPurchaseItem(input, { id: newId(), sku }, todayISO());
+    // Always a new device, so no `isNew` guard is needed here.
+    const item = stampStore(buildQuickPurchaseItem(input, { id: newId(), sku }, todayISO()), activeLocationId);
     const outcome = await saveItemSettled(uid, 'inventory', item);
     // Only now is any of this true.
     logActivity(`${item.sku} added — quick purchase ($${item.purchaseCost.toFixed(2)})${queuedSuffix(outcome === 'queued')}`);
@@ -1297,7 +1305,11 @@ const App: React.FC = () => {
     (payload.newInventoryItems || []).forEach(async item => {
       const kind: ItemKind = (item.kind ?? 'device');
       const withSku = item.sku ? item : { ...item, sku: await handleGenerateSku(kind, item.deviceType) };
-      saveItem(uid, collectionFor(withSku), withSku);
+      // NOT IN THE BRIEF'S LIST, and a real creation path all the same: a
+      // custom line ticked "add to inventory" is born at the till that rang
+      // it, which is `activeLocationId` — the same store the sale itself is
+      // stamped with a few lines above.
+      saveItem(uid, collectionFor(withSku), stampStore(withSku, activeLocationId));
       logActivity(`${withSku.sku || withSku.item} added from custom sale`);
     });
 
@@ -2172,7 +2184,9 @@ const App: React.FC = () => {
   };
 
   const handleBulkImport = (items: InventoryItem[]) => {
-    if (uid) items.forEach(it => saveItem(uid, collectionFor(it), it));
+    // A SECOND CREATION FUNNEL, which is why the stamp could not simply live
+    // in handleSaveItem: the bulk modal writes straight through.
+    if (uid) items.forEach(it => saveItem(uid, collectionFor(it), stampStore(it, activeLocationId)));
     goInventory(DEFAULT_INV_SECTION);
   };
 
@@ -2291,8 +2305,13 @@ const App: React.FC = () => {
     // drop-off the shop had no record of. Same rule as Quick Purchase: never
     // pay out for something that isn't recorded.
     const payouts: { d: DropOff; effect: NonNullable<ReturnType<typeof dropOffAcceptDrawerEffect>> }[] = [];
-    const stamped = next.map(d => {
-      const before = prev.find(p => p.id === d.id);
+    const stamped = next.map(raw => {
+      const before = prev.find(p => p.id === raw.id);
+      // WHICH SHOP TOOK IT IN (stage 7). This save writes the whole list, so
+      // "created" is "not in `prev`" — an existing drop-off is never
+      // re-stamped, which is what keeps an edit from asserting today's shop
+      // onto a unit taken in last week at the other counter.
+      const d = before ? raw : stampStore(raw, activeLocationId);
       if (before?.status === 'accepted' || d.status !== 'accepted') return d; // not a fresh accept
       const effect = dropOffAcceptDrawerEffect(d);
       if (effect) {
@@ -2306,7 +2325,14 @@ const App: React.FC = () => {
       writeFailed('The drop-off', e, 'Nothing was saved and no cash was paid out.');
       return;
     }
-    audit('dropoff.edit', 'dropOff');
+    // The stores the NEW drop-offs in this save were filed against. One
+    // entry covers the batch, as it always has; naming the stores is what
+    // makes a misattribution traceable.
+    const createdStores = stamped
+      .filter(d => !prev.some(p => p.id === d.id))
+      .map(d => `${d.id}:${d.locationId || 'unset'}`);
+    audit('dropoff.edit', 'dropOff', undefined, undefined,
+      createdStores.length > 0 ? { created: createdStores } : undefined);
     for (const { d, effect } of payouts) {
       const listKey: 'cashIn' | 'cashOut' = effect.kind;
       const entry = { id: newId(), amount: effect.amount, note: `Drop-off accepted — ${d.item || d.id}` };
@@ -2335,7 +2361,27 @@ const App: React.FC = () => {
     // the record. Spread LAST so a settlement draft that already carried
     // settledBy/settledByEmail (client-supplied) can never override the
     // authenticated identity.
-    const attributed = stampSettlement(settlement, appUser, Date.now());
+    /**
+     * WHOSE SETTLEMENT THIS IS: THE TILL THAT COLLECTED IT (stage 7).
+     *
+     * A settlement groups drop-offs, and those drop-offs may legitimately
+     * come from BOTH shops — a device buyer works across the company — so
+     * inheriting their store is not available as an answer: there may be two.
+     *
+     * It is not a coin toss between the two either. A settlement is a CASH
+     * EVENT: the buyer paying the store back. `settlementDrawerEffect` posts
+     * its collection to `commitDrawerRecord`, which writes THIS terminal's
+     * drawer, so stamping the settlement with the active store makes the
+     * record agree with the till the money is physically in. Deriving it from
+     * the drop-offs would file a Mississauga-collected settlement as
+     * Brampton's while its cash sat in Mississauga's till — the split
+     * `saleStore`'s comment in domain/storeScope.ts calls out, except that
+     * here there is only one question being asked, not two.
+     *
+     * Nothing is lost by not inheriting: each drop-off keeps its own store,
+     * so where the units came in is still answerable per unit.
+     */
+    const attributed = stampStore(stampSettlement(settlement, appUser, Date.now()), activeLocationId);
     // Saving the settlement and flagging its drop-offs 'settled' happen in one
     // atomic commit — settleableDropOffs (domain/dropoffs.ts) only returns
     // 'accepted'/'paidout' drop-offs, so if this ever landed as two separate
@@ -2362,6 +2408,9 @@ const App: React.FC = () => {
       buyerId: settlement.buyerId, amountOwed: settlement.amountOwed, storeCashIn: settlement.storeCashIn,
       principalOwed: settlement.principalOwed, totalFees: settlement.totalFees, paymentMethod: settlement.paymentMethod,
       periodEnd: settlement.periodEnd, cashDate: opts?.cashDate,
+      // The till that collected it — see the stamp above for why this is the
+      // active store rather than the drop-offs' own.
+      locationId: attributed.locationId,
       lineAdjustments: settlement.lineAdjustments, adjustmentAmount: settlement.adjustmentAmount, adjustmentNote: settlement.adjustmentNote,
     });
     const effect = settlementDrawerEffect(settlement);
@@ -3116,7 +3165,10 @@ const App: React.FC = () => {
   const handleSaveRepair = async (repair: Repair, prev?: Repair): Promise<AutoInventoryNotice | undefined> => {
     if (!uid || !allow('repairs.manage')) return undefined;
     const isNew = !repairsRef.current.some(r => r.id === repair.id);
-    let next: Repair = { ...repair };
+    // WHERE THE TICKET WAS TAKEN IN. On creation only: editing a ticket
+    // written before this shipped must not have today's shop asserted onto
+    // it (stage 7, domain/attribution.ts's stampStore).
+    let next: Repair = isNew ? stampStore({ ...repair }, activeLocationId) : { ...repair };
     // Retail customer: create once, then reuse by customerId (builds history).
     if (next.type === 'retail' && next.customerName && !next.customerId) {
       const cust: Customer = { id: newId(), name: next.customerName, phone: next.customerPhone || '', email: next.customerEmail, kind: 'retail' };
@@ -3160,9 +3212,15 @@ const App: React.FC = () => {
         // Built by domain/autoInventory.ts so what the created device carries
         // is a pure function of the ticket, and therefore assertable — see
         // that module's comment on why this stopped being a literal here.
-        const candidate: InventoryItem = autoInventoryCandidate(next, {
+        // THE CREATE SIDE ONLY. `commitAutoInventory` may resolve to an
+        // ATTACH instead, in which case this candidate is discarded and the
+        // existing device's own store is left exactly as it is — see the
+        // attach branch below, which spreads `result.item`. A ticket is not
+        // the authority on where a device that already exists lives, and that
+        // device may be at the other shop.
+        const candidate: InventoryItem = stampStore(autoInventoryCandidate(next, {
           id: newId(), sku, normalized: decision.normalized, todayISO: todayISO(),
-        });
+        }), activeLocationId);
         let result: Awaited<ReturnType<typeof commitAutoInventory>>;
         try {
           result = await commitAutoInventory(uid, { normalized: decision.normalized, candidate });
@@ -3281,7 +3339,12 @@ const App: React.FC = () => {
     saveItem(uid, 'repairs', next);
     if (isNew) {
       logActivity(`${next.repairNumber} repair created`);
-      audit('repair.create', 'repair', next.id, undefined, { repairNumber: next.repairNumber, status: next.status });
+      // NAMES THE STORE IT WAS FILED AGAINST, following the clock-in path:
+      // a wrong store is then traceable rather than arguable. Absent when
+      // nothing was stamped, which is itself the fact worth recording.
+      audit('repair.create', 'repair', next.id, undefined, {
+        repairNumber: next.repairNumber, status: next.status, locationId: next.locationId,
+      });
     } else {
       audit('repair.edit', 'repair', next.id);
       if (prev && prev.status !== next.status) {
@@ -3563,9 +3626,14 @@ const App: React.FC = () => {
     const item = buildToInventoryItem({ build, sku, itemId: newId(), today: todayISO(), itemName });
     // A customer's machine is NOT stock: it is spoken for from the moment it
     // exists, so it is created reserved and never appears in the sellable list.
-    const device: InventoryItem = build.kind === 'customer'
+    // A NINTH CREATION PATH, and one nothing else funnels through: finishing
+    // a build mints a device of its own. The machine was assembled at the
+    // bench this terminal is standing at, so that is its store. NOTE this
+    // stamps the INVENTORY ITEM, not the PcBuild — `PcBuild` has no
+    // locationId at all and giving it one is a schema change of its own.
+    const device: InventoryItem = stampStore(build.kind === 'customer'
       ? { ...item, deviceStatus: 'reserved', customerName: build.customerName || '', customerPhone: build.customerPhone || '' }
-      : item;
+      : item, activeLocationId);
     // Offline-aware: queued counts as landed (the cache holds it), anything
     // else rejects so the build is never marked finished against a device
     // that does not exist.
