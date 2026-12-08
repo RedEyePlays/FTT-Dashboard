@@ -2,9 +2,10 @@ import { describe, it, expect } from 'vitest';
 import {
   Actor, OPERATIONAL_AUDIT_ACTIONS,
   stampDropOffAccept, stampExpense, stampReconcile, stampReturn, stampSettlement, stampVoid,
+  stampStore,
 } from './attribution';
 import { AUDIT_ACTION_LABELS } from './audit';
-import { DropOff, Expense, Settlement } from '../types';
+import { DropOff, Expense, InventoryItem, Repair, Settlement } from '../types';
 
 // Employees hold sales.void, sales.return, cash.reconcile, dropoffs.manage and
 // most operational actions now (services/rbac.ts). The trade for removing the manager
@@ -130,5 +131,68 @@ describe('every newly-permitted action has an audit action string with a human l
 
   it('the owner password reset has its own audit action and label', () => {
     expect(AUDIT_ACTION_LABELS['user.password_reset']).toBe('Password reset');
+  });
+});
+
+/* ===================================================================== *
+ * WHICH STORE A NEW RECORD WAS CREATED AT (stage 7)
+ *
+ * `stampStore` is the one mechanism behind every creation path, so its two
+ * rules are worth pinning harder than the stamp itself: an empty active store
+ * writes NOTHING, and an existing id is never overwritten.
+ * ===================================================================== */
+
+const BRAM = 'loc-bram';
+const MISS = 'loc-miss';
+
+describe('stampStore — where a record was born', () => {
+  it('stamps the active store onto a record that has none', () => {
+    const repair = { id: 'r1', repairNumber: 'RPR-1' } as Repair;
+    expect(stampStore(repair, MISS).locationId).toBe(MISS);
+  });
+
+  it('IT WRITES NOTHING WITH NO ACTIVE STORE — not the default, not \'\'', () => {
+    // A single-store workspace has activeLocationId '' until the owner
+    // creates locations, and must stay byte-identical to before this shipped.
+    const item = { id: 'd1', kind: 'device' } as InventoryItem;
+    const out = stampStore(item, '');
+    expect(out).toBe(item);
+    expect('locationId' in out).toBe(false);
+  });
+
+  it('a genuinely unset field is RECOVERABLE where a written guess is not', () => {
+    // The whole argument for rule 1, stated as an assertion: the output
+    // carries no claim at all, so nothing downstream can mistake it for one.
+    expect(stampStore({ id: 'x' } as InventoryItem, '').locationId).toBeUndefined();
+  });
+
+  it('AN EXISTING ID IS NEVER OVERWRITTEN — the transfer rule', () => {
+    // `applyReceive` moves a device's store when the other end confirms it.
+    // That destination id has to survive everything that touches the row
+    // afterwards, so this stamp is the opposite of the actor stamps above:
+    // the record wins, not the caller.
+    const received = { id: 'd1', kind: 'device', locationId: BRAM } as InventoryItem;
+    const out = stampStore(received, MISS);
+    expect(out).toBe(received);
+    expect(out.locationId).toBe(BRAM);
+  });
+
+  it('…unlike the actor stamps, where the caller deliberately wins', () => {
+    // Stated side by side so the asymmetry reads as a decision rather than
+    // an inconsistency somebody should "fix".
+    const draft = { id: 's1', buyerId: 'b1', settledBy: 'someone-else' } as Settlement;
+    expect(stampSettlement(draft, employee, NOW).settledBy).toBe('employee-uid');
+    expect(stampStore({ ...draft, locationId: BRAM }, MISS).locationId).toBe(BRAM);
+  });
+
+  it('switching the active store changes what the next record gets', () => {
+    const mk = () => ({ id: 'd1', kind: 'device' } as InventoryItem);
+    expect(stampStore(mk(), BRAM).locationId).toBe(BRAM);
+    expect(stampStore(mk(), MISS).locationId).toBe(MISS);
+  });
+
+  it('it does not disturb anything else on the record', () => {
+    const d = { id: 'dr1', item: 'iPhone 12', status: 'pending', advance: 120 } as unknown as DropOff;
+    expect(stampStore(d, MISS)).toEqual({ ...d, locationId: MISS });
   });
 });
