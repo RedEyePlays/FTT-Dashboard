@@ -319,6 +319,11 @@ describe('WHAT EACH STAGE DID, AND DID NOT, CHANGE', () => {
       // what the per-path scan in domain/recordStore.stamp.test.ts checks.
       'domain/attribution.ts', 'domain/attribution.test.ts',
       'domain/recordStore.stamp.test.ts',
+      // Stage 8: the Repairs and Drop-offs screens follow the active store.
+      // Both go through `scopeRepairs` / `scopeDropOffs` and `recordStore`
+      // for the Store column — neither assembles a `locationId` itself.
+      'components/RepairsView.tsx', 'components/DropOffView.tsx',
+      'components/repairsStoreScope.test.tsx', 'components/dropOffsStoreScope.test.tsx',
       'components/InventoryView.tsx', 'components/InventoryView.storeScope.test.tsx',
       'components/quickSaleOtherStore.test.tsx',
     ];

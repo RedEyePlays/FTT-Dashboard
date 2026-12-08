@@ -4103,6 +4103,18 @@ const App: React.FC = () => {
               : <div className="text-center text-slate-400 py-20">Reports are restricted to owners and managers.</div>
           )}
           {view === 'customers' && allow('reports.view') && (
+            // THE CUSTOMER BASE IS SHARED, AND THAT IS THE OWNER'S OWN
+            // EXCEPTION TO "separate everything for Mississauga" (stage 8).
+            //
+            // One person who buys at Brampton and gets a repair at
+            // Mississauga is ONE customer, not two. Scoping this screen
+            // would split their history in half, hide a device they are
+            // holding, and let the same person be entered twice — the
+            // duplicate-row failure stage 6 spent a whole PR avoiding, with
+            // a human being instead of a handset.
+            //
+            // So this stays company-wide DELIBERATELY. Please do not "fix"
+            // it to match Repairs and Drop-offs.
             <CustomersView
               onCreateCustomer={allow('inventory.edit') ? handleCreateCustomerInline : undefined}
               onLinkSeller={allow('inventory.edit') ? handleLinkSeller : undefined}
@@ -4140,6 +4152,11 @@ const App: React.FC = () => {
             <RepairsView
               repairs={repairs}
               batches={repairBatches}
+              // WHOSE BENCH (stage 8). The full company list goes in; the
+              // screen scopes the TICKETS and leaves the batch list and
+              // every batch money figure company-wide — see its own comment.
+              locations={locations}
+              activeLocationId={activeLocationId}
               customers={customers}
               onCreateCustomer={allow('repairs.manage') ? handleCreateCustomerInline : undefined}
               auditLogs={auditLogs}
@@ -4378,6 +4395,13 @@ const App: React.FC = () => {
               cashReconciliations={storeDrawers}
               storeLabel={storeLabel}
               canPrintLabels={canPrintDropOffLabel(appUser?.role)}
+              // WHICH SHOP TOOK THEM IN (stage 8). `dropOffs` stays the whole
+              // company: the Drop-Offs and History tabs scope, Device Buyers
+              // and Saturday Settlement deliberately do not, and every WRITE
+              // uses the unscoped list — `saveDropOffs` reconciles the
+              // collection to exactly the array it is handed.
+              locations={locations}
+              activeLocationId={activeLocationId}
             />
           )}
           {view === 'notes' && canSeeAnyNote && (
