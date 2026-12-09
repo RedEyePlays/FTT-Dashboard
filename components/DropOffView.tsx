@@ -1,10 +1,15 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Truck, Users, CalendarCheck, Plus, X, Trash2, Phone, User, Package,
   CheckCircle, XCircle, Wallet, ClipboardList, FileText, QrCode, Pencil,
   Archive, Search, ChevronDown, ChevronRight,
 } from 'lucide-react';
-import { CashReconciliation, Customer, DeviceBuyer, DropOff, DropOffStatus, PaidBy, Settlement, SettlementPaymentMethod } from '../types';
+import { CashReconciliation, Customer, DeviceBuyer, DropOff, DropOffStatus, Location, PaidBy, Settlement, SettlementPaymentMethod } from '../types';
+import {
+  ALL_STORES_SCOPE, StoreScope, isAllStores, recordStore, scopeDropOffs,
+} from '../domain/storeScope';
+import { activeLocations, defaultLocation, locationName } from '../domain/locations';
+import { StoreScopePicker } from './StoreScopePicker';
 import { CustomerDraft } from '../domain/customers';
 import { useSellerLink } from '../hooks/useSellerLink';
 import { deviceBuyerOutstanding, settleableDropOffs, settlementTotals, SettlementReviewLine, buildSettlementFromReview, settlementOwedLabel, isLegacySettlement, LEGACY_SETTLEMENT_NOTE, dropOffOwed, PAID_BY_LABEL, groupSettleableByWeek, defaultSettlementWeek, SettlementWeek } from '../domain/dropoffs';
@@ -46,6 +51,15 @@ interface Props {
   // default, so a caller that forgets to pass it shows no button rather than
   // silently leaking cost figures onto paper.
   canPrintLabels?: boolean;
+  /**
+   * WHICH SHOP'S DROP-OFFS THIS SCREEN SHOWS (multi-store stage 8).
+   *
+   * Through the ACTIVE STORE, not the viewer's `locationIds`. Both optional:
+   * a workspace with no store list passes neither and this screen is exactly
+   * what it was.
+   */
+  locations?: Location[];
+  activeLocationId?: string;
   // The customer list + inline creation, so a seller typed at drop-off intake
   // becomes a customer the same way one typed into Quick Purchase does
   // (domain/sellerLink.ts). Omit them and the name stays free text, exactly as
@@ -95,8 +109,43 @@ const STATUS_META: Record<DropOffStatus, { label: string; cls: string }> = {
 export const DropOffView: React.FC<Props> = ({
   deviceBuyers, dropOffs, settlements, onDeviceBuyersChange, onDropOffsChange, onSettle,
   cashReconciliations, storeLabel, canPrintLabels = false, customers = [], onCreateCustomer,
+  locations = [], activeLocationId = '',
 }) => {
   const [tab, setTab] = useState<'entries' | 'deviceBuyers' | 'settlement' | 'history'>('entries');
+  /* ===================================================================== *
+   * WHICH SHOP TOOK THESE IN (multi-store stage 8)
+   *
+   * `dropOffs` stays THE WHOLE COMPANY, and the scope goes to the two tabs
+   * that answer "what did we take in". Two tabs deliberately keep the full
+   * list, and each would be wrong scoped:
+   *
+   *   • DEVICE BUYERS — the outstanding balance per buyer. A buyer owes THE
+   *     COMPANY, not a shop. A scoped balance is a figure you would chase
+   *     somebody for and be wrong about.
+   *   • SATURDAY SETTLEMENT — a settlement may group units from both shops
+   *     by design (stage 7 stamps it with the till that collected it, for
+   *     exactly that reason). Scoping the pending list would make a
+   *     mixed-shop week unsettleable.
+   *
+   * AND THE WRITES KEEP THE FULL LIST, which is the dangerous one.
+   * `onDropOffsChange` goes to App's `saveDropOffs` → `syncArray`, which
+   * reconciles the collection to EXACTLY the array it is handed: a scoped
+   * array would DELETE the other store's drop-offs. EntriesTab therefore
+   * takes both lists and every mutation uses the unscoped one.
+   * ===================================================================== */
+  const defaultLocationId = useMemo(() => defaultLocation(locations)?.id || '', [locations]);
+  const multiStore = useMemo(
+    () => activeLocations(locations).length > 1 && !!activeLocationId,
+    [locations, activeLocationId],
+  );
+  const [showAllStores, setShowAllStores] = useState(false);
+  const scope: StoreScope = showAllStores && multiStore ? ALL_STORES_SCOPE : activeLocationId;
+  const scopedDropOffs = useMemo(
+    () => (multiStore ? scopeDropOffs(dropOffs, scope, defaultLocationId) : dropOffs),
+    [dropOffs, scope, defaultLocationId, multiStore],
+  );
+  const storeNameOf = (d: DropOff) => locationName(locations, recordStore(d, defaultLocationId));
+  const showStore = multiStore && isAllStores(scope);
 
   const tabBtn = (id: typeof tab, icon: React.ReactNode, label: string) => (
     <button
@@ -130,18 +179,53 @@ export const DropOffView: React.FC<Props> = ({
         {tabBtn('history', <Archive className="w-4 h-4" />, 'History')}
       </div>
 
+      {/* WHOSE DROP-OFFS, in the same control the Inventory grid and the
+          money screens use (stage 6's StoreScopePicker) rather than a second
+          vocabulary for the same idea. Above the tabs because two of the four
+          follow it and two deliberately do not — said in the line below, so
+          the one place a reader could be misled is the one place it is
+          spelled out. Its money caveat is suppressed: that text is about
+          profit before company overhead. */}
+      {multiStore && (
+        <div>
+          <StoreScopePicker
+            scope={scope}
+            choices={[activeLocationId, ALL_STORES_SCOPE]}
+            locations={locations}
+            showNote={false}
+            onChange={sc => setShowAllStores(isAllStores(sc))}
+          />
+          <p className="text-xs text-slate-400 mt-1.5">
+            {isAllStores(scope)
+              ? 'Every store’s drop-offs together — each row names the shop that took it in.'
+              : `Drop-offs taken in at ${locationName(locations, activeLocationId)}. Device Buyers and Saturday Settlement stay company-wide: a buyer owes the company, and a week’s settlement can cover both shops.`}
+          </p>
+        </div>
+      )}
+
       {tab === 'entries' && (
-        <EntriesTab deviceBuyers={deviceBuyers} dropOffs={dropOffs} onDropOffsChange={onDropOffsChange} canPrintLabels={canPrintLabels}
+        <EntriesTab deviceBuyers={deviceBuyers} dropOffs={scopedDropOffs} allDropOffs={dropOffs}
+          storeNameOf={storeNameOf} showStore={showStore}
+          onDropOffsChange={onDropOffsChange} canPrintLabels={canPrintLabels}
           customers={customers} onCreateCustomer={onCreateCustomer} />
       )}
+      {/* UNSCOPED ON PURPOSE — a buyer's outstanding balance is owed to the
+          company. Do not "fix" this to the scoped list: it would show a
+          figure you would chase somebody for and be wrong about. */}
       {tab === 'deviceBuyers' && (
         <DeviceBuyersTab deviceBuyers={deviceBuyers} dropOffs={dropOffs} onDeviceBuyersChange={onDeviceBuyersChange} canPrintLabels={canPrintLabels} />
       )}
+      {/* UNSCOPED ON PURPOSE — stage 7 stamps a settlement with the till that
+          collected it precisely because a week can cover units from both
+          shops. Scoping the pending list would make a mixed week
+          unsettleable. Per-store settlement figures are the P&L's question,
+          answered there through `scopeSettlements`. */}
       {tab === 'settlement' && (
         <SettlementTab deviceBuyers={deviceBuyers} dropOffs={dropOffs} settlements={settlements} onSettle={onSettle} cashReconciliations={cashReconciliations} storeLabel={storeLabel} />
       )}
       {tab === 'history' && (
-        <HistoryTab deviceBuyers={deviceBuyers} dropOffs={dropOffs} settlements={settlements} />
+        <HistoryTab deviceBuyers={deviceBuyers} dropOffs={scopedDropOffs} allDropOffs={dropOffs} settlements={settlements}
+          storeNameOf={storeNameOf} showStore={showStore} />
       )}
     </div>
   );
@@ -150,12 +234,25 @@ export const DropOffView: React.FC<Props> = ({
 /* ---------------- Drop-off entries ---------------- */
 
 const EntriesTab: React.FC<{
-  deviceBuyers: DeviceBuyer[]; dropOffs: DropOff[];
+  deviceBuyers: DeviceBuyer[];
+  /** SCOPED — the rows this tab lists and counts. */
+  dropOffs: DropOff[];
+  /**
+   * UNSCOPED, AND EVERY WRITE USES IT.
+   *
+   * `onDropOffsChange` lands in App's `saveDropOffs` → `syncArray`, which
+   * reconciles the collection to EXACTLY the array it is given. Handing it
+   * the scoped list would delete the other store's drop-offs — silently,
+   * and with no undo. This prop exists so that cannot happen by accident.
+   */
+  allDropOffs: DropOff[];
+  storeNameOf?: (d: DropOff) => string;
+  showStore?: boolean;
   onDropOffsChange: (d: DropOff[]) => void;
   canPrintLabels: boolean;
   customers: Customer[];
   onCreateCustomer?: (draft: CustomerDraft) => Customer | undefined;
-}> = ({ deviceBuyers, dropOffs, onDropOffsChange, canPrintLabels, customers, onCreateCustomer }) => {
+}> = ({ deviceBuyers, dropOffs, allDropOffs, storeNameOf, showStore = false, onDropOffsChange, canPrintLabels, customers, onCreateCustomer }) => {
   const [showForm, setShowForm] = useState(false);
   // Set to the drop-off being edited, or null for the "New Drop-Off" case —
   // the same modal/form serves both, since every field a new entry collects
@@ -213,21 +310,27 @@ const EntriesTab: React.FC<{
 
   const commit = (sellerCustomerId: string | undefined) => {
     const next: DropOff = { ...form, ...(sellerCustomerId ? { sellerCustomerId } : {}) };
-    if (editingId) onDropOffsChange(dropOffs.map(d => d.id === editingId ? { ...next, id: editingId } : d));
-    else onDropOffsChange([...dropOffs, next]);
+    // THE FULL LIST, every time — see `allDropOffs`. A scoped array here
+    // would delete the other store's drop-offs on the next save.
+    if (editingId) onDropOffsChange(allDropOffs.map(d => d.id === editingId ? { ...next, id: editingId } : d));
+    else onDropOffsChange([...allDropOffs, next]);
     setForm(blank());
     setShowForm(false);
     setEditingId(null);
   };
 
   const update = (id: string, patch: Partial<DropOff>) =>
-    onDropOffsChange(dropOffs.map(d => d.id === id ? { ...d, ...patch } : d));
-  const remove = (id: string) => onDropOffsChange(dropOffs.filter(d => d.id !== id));
+    onDropOffsChange(allDropOffs.map(d => d.id === id ? { ...d, ...patch } : d));
+  const remove = (id: string) => onDropOffsChange(allDropOffs.filter(d => d.id !== id));
   const openEdit = (d: DropOff) => { setForm(d); setEditingId(d.id); setShowForm(true); };
 
   const buyerName = (id: string) => deviceBuyers.find(r => r.id === id)?.name || 'Unknown';
   const active = activeDropOffs(dropOffs);
   const shown = filter === 'all' ? active : active.filter(d => d.status === filter);
+  // COUNTED OFF THE SCOPED LIST, like the rows above it. "12 settled or
+  // rejected drop-offs are in the History tab" pointing at a History tab
+  // that shows four is the kind of disagreement that makes a reader stop
+  // believing both numbers.
   const closedCount = dropOffs.length - active.length;
 
   const inp = 'w-full p-2 bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-md text-sm focus:ring-indigo-500 focus:border-indigo-500';
@@ -275,6 +378,7 @@ const EntriesTab: React.FC<{
                 <p className="text-xs text-slate-400 mt-1">
                   {buyerName(d.buyerId)} · {d.imei || 'No IMEI'} · {d.dateDropped}
                   {d.sellerName && ` · seller: ${d.sellerName}`}
+                  {showStore && storeNameOf && ` · ${storeNameOf(d)}`}
                 </p>
                 <div className="flex gap-4 mt-2 text-xs">
                   <span className="text-slate-500 dark:text-slate-400">Purchase: <b className="text-slate-700 dark:text-slate-200">{money(d.purchasePrice)}</b></span>
@@ -849,8 +953,22 @@ const SettlementTab: React.FC<{
  * Drop-Offs can open it.
  */
 const HistoryTab: React.FC<{
-  deviceBuyers: DeviceBuyer[]; dropOffs: DropOff[]; settlements: Settlement[];
-}> = ({ deviceBuyers, dropOffs, settlements }) => {
+  deviceBuyers: DeviceBuyer[];
+  /** SCOPED — the closed drop-offs this tab lists and counts. */
+  dropOffs: DropOff[];
+  /**
+   * UNSCOPED, FOR THE INVOICE RE-PRINT ONLY.
+   *
+   * `settlementInvoiceHtml` resolves `settlement.dropOffIds` against the list
+   * it is handed — its parameter is called `allDropOffs` — so a scoped list
+   * prints a slip MISSING the other store's units and undercounting what the
+   * buyer owes. A re-print has to be the slip the buyer signed.
+   */
+  allDropOffs: DropOff[];
+  settlements: Settlement[];
+  storeNameOf?: (d: DropOff) => string;
+  showStore?: boolean;
+}> = ({ deviceBuyers, dropOffs, allDropOffs, settlements, storeNameOf, showStore = false }) => {
   const [query, setQuery] = useState('');
   const [start, setStart] = useState('');
   const [end, setEnd] = useState('');
@@ -947,7 +1065,7 @@ const HistoryTab: React.FC<{
                         </div>
                         <div className="text-right shrink-0">
                           <p className="text-slate-500 dark:text-slate-400">{money(d.purchasePrice)}</p>
-                          <p className="text-[11px] text-slate-400">dropped {d.dateDropped || '—'} · fee {money(d.dropOffFee)}</p>
+                          <p className="text-[11px] text-slate-400">dropped {d.dateDropped || '—'} · fee {money(d.dropOffFee)}{showStore && storeNameOf ? ` · ${storeNameOf(d)}` : ''}</p>
                         </div>
                       </div>
                     ))}
@@ -956,7 +1074,11 @@ const HistoryTab: React.FC<{
                         the slip printed from here is the slip the buyer signed. */}
                     {s && (
                       <div className="px-4 py-2">
-                        <button onClick={() => printSettlementInvoice(s, deviceBuyers.find(r => r.id === s.buyerId), dropOffs, { storeName })}
+                        {/* `allDropOffs`, NOT the scoped list — the slip
+                            resolves the settlement's own dropOffIds, and a
+                            re-print missing the other store's units
+                            undercounts what the buyer owes. See the prop. */}
+                        <button onClick={() => printSettlementInvoice(s, deviceBuyers.find(r => r.id === s.buyerId), allDropOffs, { storeName })}
                           className="flex items-center gap-1 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline">
                           <FileText className="w-3.5 h-3.5" /> Print Invoice
                         </button>

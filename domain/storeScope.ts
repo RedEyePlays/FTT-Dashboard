@@ -1,5 +1,5 @@
 import {
-  AppUser, CashReconciliation, COMPANY_LOCATION_ID, Expense, InventoryItem, Location,
+  AppUser, CashReconciliation, DropOff, COMPANY_LOCATION_ID, Expense, InventoryItem, Location,
   PayPeriodPaid, Repair, SalesTransaction, Settlement, StaffBonus, TimeEntry,
 } from '../types';
 import { activeLocations, defaultLocation, LocationMember, permittedLocations } from './locations';
@@ -471,6 +471,23 @@ export const scopeTransactions = (
 
 export const scopeRepairs = (repairs: Repair[], scope: StoreScope, defaultLocationId: string): Repair[] =>
   (isAllStores(scope) ? repairs || [] : byStore(repairs || [], scope, defaultLocationId));
+
+/**
+ * DROP-OFFS BY THE SHOP THAT TOOK THEM IN.
+ *
+ * `scopeSettlements` below filters by the TILL THAT COLLECTED the money
+ * (stage 7's decision — a settlement may group units from both shops, so it
+ * cannot inherit theirs). These two therefore answer two different questions
+ * and may disagree for a mixed batch, which is correct rather than a bug:
+ *
+ *   • "which units did we take in at Mississauga?"  → this one;
+ *   • "what did Mississauga make on drop-offs?"     → scopeSettlements.
+ *
+ * Both are right. The Drop-offs screen asks the first and the P&L asks the
+ * second, and neither should be made to answer the other's question.
+ */
+export const scopeDropOffs = (d: DropOff[], scope: StoreScope, defaultLocationId: string): DropOff[] =>
+  (isAllStores(scope) ? d || [] : byStore(d || [], scope, defaultLocationId));
 
 export const scopeSettlements = (s: Settlement[], scope: StoreScope, defaultLocationId: string): Settlement[] =>
   (isAllStores(scope) ? s || [] : byStore(s || [], scope, defaultLocationId));

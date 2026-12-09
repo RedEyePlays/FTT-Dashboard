@@ -4,7 +4,12 @@ import {
   ArrowLeft, DollarSign, ChevronRight, Building2, ClipboardCheck, PackageCheck, ScrollText, QrCode, BarChart3, Link as LinkIcon, Check, Camera, Star, ShieldCheck,
 } from 'lucide-react';
 import { ImeiScanner } from './ImeiScanner';
-import { Repair, RepairBatch, Customer, AuditEntry, RepairStatus, RepairType, DeviceType, RepairPart, AppUser, RepairPurchasePaidBy, Note, Role, SalesTransaction, InventoryItem, PcBuild } from '../types';
+import { Repair, RepairBatch, Customer, AuditEntry, RepairStatus, RepairType, DeviceType, RepairPart, AppUser, RepairPurchasePaidBy, Note, Role, SalesTransaction, InventoryItem, PcBuild, Location } from '../types';
+import {
+  ALL_STORES_SCOPE, StoreScope, isAllStores, recordStore, scopeRepairs,
+} from '../domain/storeScope';
+import { activeLocations, defaultLocation, locationName } from '../domain/locations';
+import { StoreScopePicker } from './StoreScopePicker';
 import { LinkedNotes } from './LinkedNotes';
 import { WarrantyLookupPanel } from './WarrantyLookupPanel';
 import {
@@ -87,6 +92,16 @@ interface Props {
   // keep it up to date. Omit it and the button simply isn't offered.
   repairPrices?: RepairPrice[];
   repairWarrantyDays?: number;
+  /**
+   * WHICH SHOP'S WORK THIS SCREEN SHOWS (multi-store stage 8).
+   *
+   * Scoped through the ACTIVE STORE, not the viewer's `locationIds` — a
+   * person rostered to both shops has two, and only the active store says
+   * where they are standing. Both optional: a workspace with no store list
+   * passes neither and this screen is exactly what it was.
+   */
+  locations?: Location[];
+  activeLocationId?: string;
 }
 
 const DEVICE_TYPES: DeviceType[] = ['Phone', 'Tablet', 'Laptop', 'Console', 'Watch', 'Desktop PC', 'Other'];
@@ -192,8 +207,59 @@ export const RepairsView: React.FC<Props> = (props) => {
   // without leaving the app. It sits alongside the per-status values rather
   // than replacing them — 'completed' alone still filters to just that status.
   type Filter = 'all' | 'active' | 'finished' | 'overdue' | RepairStatus;
-  const { users = [], canViewPerformance = false } = props;
+  const { users = [], canViewPerformance = false, locations = [], activeLocationId = '' } = props;
   const [tab, setTab] = useState<'tickets' | 'batches' | 'performance'>('tickets');
+  /* ===================================================================== *
+   * WHOSE WORK THIS IS (multi-store stage 8)
+   *
+   * `repairs` stays THE WHOLE COMPANY, and the scope is applied where the
+   * screen answers "what is on my bench". These deliberately keep reading
+   * the full list, and each one would be a bug if it did not:
+   *
+   *   • THE BATCH LIST. `RepairBatch` has no `locationId` and stage 7 did
+   *     not give it one, because a wholesale client can drop forty units and
+   *     the work can genuinely be split across both shops. A batch is a
+   *     CLIENT'S JOB, not a shop's. Guess its store and you hide half a
+   *     client's job from whoever is working on it.
+   *   • EVERY MONEY FIGURE ON A BATCH — `batchTotals`, the refurb cost, the
+   *     balance owing. The screen already refuses to let these move with the
+   *     open/completed tab ("money owed doesn't change because of which tab
+   *     you're looking at"), and which shop you are standing in is the same
+   *     kind of non-reason. A scoped amount owed is a billing error.
+   *   • A LABEL'S LINE NUMBER (`openLabel`), which is "unit 7 of 12 in this
+   *     batch" — a fact about the batch, printed on a sticker, not a view.
+   *   • The ticket opened by id from global search, which must reach a
+   *     ticket at either shop.
+   * ===================================================================== */
+  const defaultLocationId = useMemo(() => defaultLocation(locations)?.id || '', [locations]);
+  const multiStore = useMemo(
+    () => activeLocations(locations).length > 1 && !!activeLocationId,
+    [locations, activeLocationId],
+  );
+  /**
+   * All stores is a VIEW CHOICE, not an active store — the active store is a
+   * physical fact about which till this iPad writes to, and reading the other
+   * shop's bench must not move it. Same shape as the Inventory grid (stage
+   * 6), so switching stores in the header moves this screen for free.
+   */
+  const [showAllStores, setShowAllStores] = useState(false);
+  const scope: StoreScope = showAllStores && multiStore ? ALL_STORES_SCOPE : activeLocationId;
+  const scopedRepairs = useMemo(
+    () => (multiStore ? scopeRepairs(repairs, scope, defaultLocationId) : repairs),
+    [repairs, scope, defaultLocationId, multiStore],
+  );
+  /** Which shop a ticket was taken in at. Pre-stage-7 tickets read as default. */
+  const storeNameOf = (r: Repair) => locationName(locations, recordStore(r, defaultLocationId));
+  /** Shown only in the combined view — scoped, it would repeat the heading. */
+  const showStore = multiStore && isAllStores(scope);
+  /**
+   * How many of a batch's units are at the store on display, or null when
+   * there is nothing to qualify (combined view, or a single-store workspace).
+   * The batch card shows the WHOLE count and this beside it.
+   */
+  const hereOf = (b: RepairBatch): number | null => (showStore || !multiStore
+    ? null
+    : scopedRepairs.filter(r => r.batchId === b.id).length);
   const [query, setQuery] = useState('');
   // Defaults to Active: the list answers "what is on the bench" on arrival.
   // Still per-user persisted, so an explicit choice of All/Completed sticks.
@@ -226,8 +292,8 @@ export const RepairsView: React.FC<Props> = (props) => {
     if (!canViewPerformance) return [];
     const startMs = new Date(`${perfFrom}T00:00:00`).getTime();
     const endMs = new Date(`${perfTo}T23:59:59.999`).getTime();
-    return technicianPerformance(repairs, startMs, endMs, props.booksStartDate);
-  }, [repairs, perfFrom, perfTo, canViewPerformance, props.booksStartDate]);
+    return technicianPerformance(scopedRepairs, startMs, endMs, props.booksStartDate);
+  }, [scopedRepairs, perfFrom, perfTo, canViewPerformance, props.booksStartDate]);
   const fmtDuration = (ms: number) => {
     if (ms <= 0) return '—';
     const h = ms / 3_600_000;
@@ -259,14 +325,14 @@ export const RepairsView: React.FC<Props> = (props) => {
   // ticket collected last month is still one search away. An explicit
   // per-status or Overdue filter is a deliberate narrowing and is respected.
   const searchSpansFinished = (f: Filter) => f === 'active' || f === 'finished' || f === 'all';
-  const retail = useMemo(() => repairs.filter(r => r.type !== 'wholesale')
+  const retail = useMemo(() => scopedRepairs.filter(r => r.type !== 'wholesale')
     .filter(r => (query
       ? matchesRepair(r, query) && (searchSpansFinished(statusFilter) || matchFilter(r))
       : matchFilter(r)))
     .sort((a, b) => {
       const ao = isRepairOpen(a) ? 0 : 1, bo = isRepairOpen(b) ? 0 : 1;
       return ao !== bo ? ao - bo : a.createdAt - b.createdAt;
-    }), [repairs, statusFilter, query]);
+    }), [scopedRepairs, statusFilter, query]);
 
   const visibleBatches = useMemo(() => batches
     .filter(b => !query || matchesBatch(b, query) || repairs.some(r => r.batchId === b.id && matchesRepair(r, query)))
@@ -307,12 +373,21 @@ export const RepairsView: React.FC<Props> = (props) => {
     onPrintAudit('repair', r.id, 'device_sheet');
   };
 
+  /**
+   * THE COUNTS FOLLOW THE FILTER, all but one.
+   *
+   * "Active Repairs 41" over a list of 12 would make the cards the new lie.
+   * ACTIVE BATCHES IS THE EXCEPTION, and it is the same exception the batch
+   * list is: a batch has no store, so its count is counted the way the list
+   * is filled. Scoping one and not the other is what would make them
+   * disagree with each other.
+   */
   const summary = useMemo(() => ({
-    active: repairs.filter(r => r.status !== 'completed' && r.status !== 'cancelled').length,
-    ready: repairs.filter(r => r.status === 'ready_pickup').length,
-    approval: repairs.filter(r => r.status === 'waiting_approval').length,
+    active: scopedRepairs.filter(r => r.status !== 'completed' && r.status !== 'cancelled').length,
+    ready: scopedRepairs.filter(r => r.status === 'ready_pickup').length,
+    approval: scopedRepairs.filter(r => r.status === 'waiting_approval').length,
     batchesActive: batches.filter(b => b.status === 'active').length,
-  }), [repairs, batches]);
+  }), [scopedRepairs, batches]);
 
   // --- creators ---
   const newRetail = (): Repair => ({ id: newId(), repairNumber: '', type: 'retail', createdAt: Date.now(), date: today(), issue: '', repairPrice: 0, status: 'received', warrantyDays: 90, deposit: 0 });
@@ -444,6 +519,33 @@ export const RepairsView: React.FC<Props> = (props) => {
             </div>
           </div>
 
+          {/* WHOSE BENCH THIS IS, in the same control the Inventory grid and
+              the money screens use (stage 6's StoreScopePicker) — so there is
+              one vocabulary for "which shop am I looking at" rather than a
+              second one invented here. Its money caveat is suppressed: that
+              text is about profit before company overhead and has nothing to
+              do with a list of tickets.
+
+              Above the tabs on purpose. EVERY COUNT ON THIS SCREEN follows
+              it, including the summary cards and the Performance tab, so it
+              cannot sit inside one tab's controls. */}
+          {multiStore && (
+            <div>
+              <StoreScopePicker
+                scope={scope}
+                choices={[activeLocationId, ALL_STORES_SCOPE]}
+                locations={locations}
+                showNote={false}
+                onChange={sc => setShowAllStores(isAllStores(sc))}
+              />
+              <p className="text-xs text-slate-400 mt-1.5">
+                {isAllStores(scope)
+                  ? 'Every store’s work together — the Store column says which shop each ticket was taken in at. Counts are company-wide.'
+                  : `Tickets taken in at ${locationName(locations, activeLocationId)}. Wholesale batches stay company-wide — a client’s job can be split across both shops.`}
+              </p>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center gap-2">
             <div className="flex bg-white dark:bg-slate-800 rounded-lg border border-slate-200 dark:border-slate-700 p-0.5">
               {([['tickets', 'Retail Tickets'], ['batches', 'Wholesale Batches'], ...(canViewPerformance ? [['performance', 'Performance'] as const] : [])] as const).map(([t, label]) => (
@@ -538,6 +640,21 @@ export const RepairsView: React.FC<Props> = (props) => {
             )}
           </div>
           <p className="text-xs text-slate-400">Attribution is by who marked each repair complete. Repairs completed before this was tracked show as “Unattributed.”</p>
+          {/* IT FOLLOWS THE STORE FILTER, and has to say so.
+              Every other count on this screen does, and a tab that quietly
+              ignored the picker directly above it is what makes people stop
+              trusting the picker. The cost is real though: a technician who
+              works both shops has HALF their output here while a store is
+              selected, and half a person's numbers read as a worse person.
+              So the heading names the shop, and All stores is one click away
+              for the whole-person view. */}
+          {multiStore && (
+            <p className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg px-3 py-2">
+              {isAllStores(scope)
+                ? 'Every store’s repairs — this is each technician’s full output.'
+                : `Only repairs taken in at ${locationName(locations, activeLocationId)}. A technician who works both shops has the rest of their work under All stores — these are not their full figures.`}
+            </p>
+          )}
         </div>
       )}
 
@@ -550,7 +667,7 @@ export const RepairsView: React.FC<Props> = (props) => {
                 <div key={r.id} onClick={() => setDrawer({ repair: r, isNew: false })} className="flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-2 px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer">
                   <div className="min-w-0 flex-1 basis-full sm:basis-0">
                     <p className="text-sm font-semibold text-slate-800 dark:text-slate-100 truncate">{deviceName(r)} <span className="font-mono text-xs text-slate-400 ml-1">{r.repairNumber}</span></p>
-                    <p className="text-xs text-slate-400 truncate">{r.type === 'internal' ? 'Internal · refurb' : (r.customerName || 'Walk-in')}{r.customerPhone ? ` · ${r.customerPhone}` : ''}{r.imei ? ` · ${r.imei}` : ''} · {r.date}</p>
+                    <p className="text-xs text-slate-400 truncate">{r.type === 'internal' ? 'Internal · refurb' : (r.customerName || 'Walk-in')}{r.customerPhone ? ` · ${r.customerPhone}` : ''}{r.imei ? ` · ${r.imei}` : ''} · {r.date}{showStore ? ` · ${storeNameOf(r)}` : ''}</p>
                   </div>
                   {isOverdue(r) && <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300 shrink-0">Overdue</span>}
                   {/* The device sold while this ticket was still open — the sale
@@ -598,7 +715,11 @@ export const RepairsView: React.FC<Props> = (props) => {
                     <div className="w-9 h-9 rounded-lg bg-violet-100 dark:bg-violet-900/30 flex items-center justify-center shrink-0"><Building2 className="w-4 h-4 text-violet-600 dark:text-violet-400" /></div>
                     <div className="min-w-0 flex-1">
                       <p className="text-sm font-semibold text-slate-800 dark:text-slate-100 truncate">{b.companyName} <span className="font-mono text-xs text-slate-400 ml-1">{b.batchNumber}</span></p>
-                      <p className="text-xs text-slate-400 truncate">{t.count} device{t.count !== 1 ? 's' : ''} · {b.dateReceived}{b.contactPerson ? ` · ${b.contactPerson}` : ''}</p>
+                      {/* THE WHOLE BATCH'S COUNT, always — then how many of
+                          them are at the store on display. A batch is the
+                          client's job; "3 devices" on a job of twelve is the
+                          one way this change could read as units lost. */}
+                      <p className="text-xs text-slate-400 truncate">{t.count} device{t.count !== 1 ? 's' : ''}{hereOf(b) !== null ? ` (${hereOf(b)} here)` : ''} · {b.dateReceived}{b.contactPerson ? ` · ${b.contactPerson}` : ''}</p>
                     </div>
                     <div className="text-right shrink-0"><p className="text-sm font-semibold text-slate-900 dark:text-slate-100">{money(t.totalCost)}</p>{t.remaining > 0 ? <p className="text-[11px] text-rose-500">bal {money(t.remaining)}</p> : <p className="text-[11px] text-emerald-500">paid</p>}</div>
                     <span className={`text-[11px] font-semibold px-2 py-0.5 rounded ${b.status === 'active' ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300' : b.status === 'completed' ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300' : 'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300'}`}>{b.status}</span>
@@ -614,7 +735,10 @@ export const RepairsView: React.FC<Props> = (props) => {
 
       {/* Batch detail */}
       {openBatch && (
-        <BatchDetail batch={openBatch} repairs={repairs} canDelete={canDelete} query={query}
+        <BatchDetail batch={openBatch} repairs={scopedRepairs} allRepairs={repairs}
+          storeNameOf={storeNameOf} showStore={showStore}
+          scopeLabel={multiStore && !isAllStores(scope) ? locationName(locations, activeLocationId) : ''}
+          canDelete={canDelete} query={query}
           onBack={() => setOpenBatchId(null)}
           onAddDevice={() => setDrawer({ repair: newDevice(openBatch.id), isNew: true })}
           onEditDevice={(r) => setDrawer({ repair: r, isNew: false })}
@@ -626,6 +750,9 @@ export const RepairsView: React.FC<Props> = (props) => {
           onDeleteBatch={() => { onDeleteBatch(openBatch.id); setOpenBatchId(null); }}
           onRecordPayment={onRecordPayment}
           onPrint={(doc, justPaid) => {
+            // THE WHOLE BATCH on every printed document. An intake sheet
+            // or an invoice listing only the units at this shop is a
+            // document that undercounts a client's job on paper.
             const devices = repairs.filter(r => r.batchId === openBatch.id);
             // Printing right after Record Payment races the Firestore round-trip —
             // openBatch.amountPaid won't reflect this payment yet. justPaid lets the
@@ -680,13 +807,35 @@ export const RepairsView: React.FC<Props> = (props) => {
 
 /* ---------------- Batch detail ---------------- */
 const BatchDetail: React.FC<{
-  batch: RepairBatch; repairs: Repair[]; canDelete: boolean;
+  batch: RepairBatch;
+  /**
+   * SCOPED — the units of this batch at the store on display. This is the
+   * bench: the work somebody is standing in front of.
+   */
+  repairs: Repair[];
+  /**
+   * UNSCOPED, and every money figure on this screen is computed from it.
+   *
+   * The batch's own comment already settles the principle for the
+   * open/completed tabs — "money owed doesn't change because of which tab
+   * you're looking at" — and which shop you are standing in is the same kind
+   * of non-reason. An amount owed that moved with the store filter would be
+   * a billing error, not a view. It also supplies the unit COUNT, so the
+   * split can be labelled rather than silently shown.
+   */
+  allRepairs: Repair[];
+  /** The shop a unit is at, for the Store column in the combined view. */
+  storeNameOf?: (r: Repair) => string;
+  showStore?: boolean;
+  /** The store on display, for the "n of m units here" line. Empty = combined. */
+  scopeLabel?: string;
+  canDelete: boolean;
   onBack: () => void; onAddDevice: () => void; onEditDevice: (r: Repair) => void;
   onStatus: (r: Repair, s: RepairStatus) => void; onPrintDevice: (r: Repair) => void; onPrintLabel: (r: Repair) => void; onRemoveDevice: (r: Repair) => void;
   onEditBatch: () => void; onDeleteBatch: () => void;
   onRecordPayment: (b: RepairBatch, amount: number) => void; onPrint: (doc: 'intake' | 'invoice' | 'summary', justPaid?: number) => void;
   query?: string;
-}> = ({ batch, repairs, canDelete, onBack, onAddDevice, onEditDevice, onStatus, onPrintDevice, onPrintLabel, onRemoveDevice, onEditBatch, onDeleteBatch, onRecordPayment, onPrint, query = '' }) => {
+}> = ({ batch, repairs, allRepairs, storeNameOf, showStore = false, scopeLabel = '', canDelete, onBack, onAddDevice, onEditDevice, onStatus, onPrintDevice, onPrintLabel, onRemoveDevice, onEditBatch, onDeleteBatch, onRecordPayment, onPrint, query = '' }) => {
   // A batch's devices split into In progress / Completed, using the SAME
   // terminal-status definition the Tickets tab's Completed filter uses
   // (domain/batchView.ts → isRepairFinished). Without this, every device the
@@ -698,8 +847,20 @@ const BatchDetail: React.FC<{
   // Completed devices are MOVED, not hidden — so a search that only matches on
   // the other side says so rather than reading as "no such device".
   const otherHits = otherViewHitLabel(searchHitsOtherView(split, view, query), view);
-  const allDevices = repairs.filter(r => r.batchId === batch.id);
-  const t = batchTotals(batch, repairs);
+  // WHOLE BATCH, never the scoped half — see the prop's comment. `t` feeds
+  // the invoice figures and `allDevices` the refurb cost and status counts.
+  const allDevices = allRepairs.filter(r => r.batchId === batch.id);
+  const t = batchTotals(batch, allRepairs);
+  /**
+   * THE SPLIT, SAID OUT LOUD.
+   *
+   * A client batch can be worked across both shops, so "3 devices" under a
+   * heading that says twelve were received is the one way this change could
+   * read as data loss. The count of units NOT at this store is named, with
+   * the way to see them, so nobody can conclude units have vanished.
+   */
+  const hereCount = allDevices.filter(d => repairs.some(r => r.id === d.id)).length;
+  const elsewhere = allDevices.length - hereCount;
   // A private/personal batch is the shop's own stock — there is no customer to
   // invoice, so the money owed to us (repair amount, amount paid, remaining
   // balance), the Invoice document and Record Payment are all hidden. The
@@ -715,6 +876,16 @@ const BatchDetail: React.FC<{
   const statusCounts = REPAIR_STATUSES
     .map(s => ({ ...s, n: allDevices.filter(d => d.status === s.value).length }))
     .filter(s => s.n > 0);
+  /**
+   * A unit's line number WITHIN THE BATCH — the same ordering `openLabel`
+   * prints on the sticker (oldest first across the whole batch), so the two
+   * can never disagree.
+   */
+  const batchOrder = useMemo(
+    () => [...allDevices].sort((a, b) => a.createdAt - b.createdAt).map(r => r.id),
+    [allDevices],
+  );
+  const lineNoOf = (r: Repair) => batchOrder.indexOf(r.id) + 1;
 
   return (
     <div className="flex flex-col gap-4">
@@ -727,6 +898,19 @@ const BatchDetail: React.FC<{
         <button onClick={onEditBatch} className="px-3 py-1.5 text-sm border border-slate-200 dark:border-slate-700 rounded-lg text-slate-600 dark:text-slate-300 hover:border-indigo-400">Edit</button>
         {canDelete && <button onClick={onDeleteBatch} className="p-2 text-slate-400 hover:text-rose-500"><Trash2 className="w-4 h-4" /></button>}
       </div>
+
+      {/* THE SPLIT, NAMED. A client's forty units can be worked across both
+          shops, so the device list below is this store's half — and a half
+          shown without saying so is indistinguishable from units lost. The
+          totals above are the WHOLE batch: what the client owes does not
+          change with which shop you are standing in. */}
+      {!!scopeLabel && elsewhere > 0 && (
+        <p className="text-xs text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg px-3 py-2">
+          Showing the {hereCount} unit{hereCount === 1 ? '' : 's'} at {scopeLabel}.
+          {' '}{elsewhere} more {elsewhere === 1 ? 'is' : 'are'} at the other store — switch to All stores to see {elsewhere === 1 ? 'it' : 'them'}.
+          The totals below cover all {allDevices.length}.
+        </p>
+      )}
 
       {/* Totals */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
@@ -783,18 +967,25 @@ const BatchDetail: React.FC<{
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl overflow-x-auto">
         <table className="w-full text-sm">
           <thead className="bg-slate-50 dark:bg-slate-800/50 text-[10px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
-            <tr><th className="text-left px-4 py-2">#</th><th className="text-left px-4 py-2">Device</th><th className="text-left px-4 py-2">IMEI/Serial</th><th className="text-left px-4 py-2">Issue</th><th className="text-left px-4 py-2">Status</th><th className="text-right px-4 py-2">{internal ? 'Parts Cost' : 'Price'}</th><th className="text-right px-4 py-2">Actions</th></tr>
+            <tr><th className="text-left px-4 py-2">#</th><th className="text-left px-4 py-2">Device</th><th className="text-left px-4 py-2">IMEI/Serial</th><th className="text-left px-4 py-2">Issue</th>{showStore && <th className="text-left px-4 py-2">Store</th>}<th className="text-left px-4 py-2">Status</th><th className="text-right px-4 py-2">{internal ? 'Parts Cost' : 'Price'}</th><th className="text-right px-4 py-2">Actions</th></tr>
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-            {devices.length === 0 && <tr><td colSpan={7} className="text-center text-slate-400 py-8">
+            {devices.length === 0 && <tr><td colSpan={showStore ? 8 : 7} className="text-center text-slate-400 py-8">
               {query ? 'No devices here match that search.' : view === 'completed' ? 'Nothing completed in this batch yet.' : 'No devices in progress in this batch.'}
             </td></tr>}
-            {devices.map((r, idx) => (
+            {devices.map(r => (
               <tr key={r.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                <td className="px-4 py-2 text-slate-400">{idx + 1}</td>
+                {/* THE BATCH'S OWN LINE NUMBER, not a position in this list.
+                    It was `idx + 1`, which already disagreed with the printed
+                    label (openLabel numbers from the whole batch) whenever
+                    the In progress / Completed tab moved a device — and the
+                    store filter would have made that worse. Same source as
+                    the sticker now, so unit 7 is unit 7 on paper and here. */}
+                <td className="px-4 py-2 text-slate-400">{lineNoOf(r)}</td>
                 <td className="px-4 py-2 font-medium text-slate-800 dark:text-slate-100 cursor-pointer" onClick={() => onEditDevice(r)}>{deviceName(r)}</td>
                 <td className="px-4 py-2 text-slate-500 dark:text-slate-400 font-mono text-xs">{r.imei || '—'}</td>
                 <td className="px-4 py-2 text-slate-500 dark:text-slate-400 truncate max-w-[200px]">{r.issue || '—'}</td>
+                {showStore && <td className="px-4 py-2 text-slate-500 dark:text-slate-400">{storeNameOf ? storeNameOf(r) : '—'}</td>}
                 <td className="px-4 py-2"><StatusPill value={r.status} onChange={s => onStatus(r, s)} /></td>
                 <td className="px-4 py-2 text-right font-medium text-slate-800 dark:text-slate-100">{money(internal ? repairPartsCost(r) : r.repairPrice)}</td>
                 <td className="px-4 py-2">
