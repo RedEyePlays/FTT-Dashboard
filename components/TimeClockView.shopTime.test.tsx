@@ -4,7 +4,7 @@ import { describe, it, expect } from 'vitest';
 import { createRoot } from 'react-dom/client';
 import { act } from 'react';
 import { TimeClockView } from './TimeClockView';
-import { fromZonedInput, timeInZone, isoDateInZone } from '../domain/shopTime';
+import { fromZonedInput, timeInZone, isoDateInZone, deviceDiffersFromShop } from '../domain/shopTime';
 import { AppUser, TimeEntry } from '../types';
 
 /**
@@ -37,8 +37,29 @@ function mount(ui: React.ReactElement) {
 }
 
 const DEVICE_ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
-/** A shop zone that definitely disagrees with whatever the runner is using. */
-const SHOP_ZONE = DEVICE_ZONE === 'Asia/Dubai' ? 'America/Toronto' : 'Asia/Dubai';
+
+/**
+ * A SHOP ZONE THAT REALLY DISAGREES WITH THE RUNNER'S.
+ *
+ * Established by READING THE TWO CLOCKS, not by comparing zone NAMES. The old
+ * form was `DEVICE_ZONE === 'Asia/Dubai' ? 'America/Toronto' : 'Asia/Dubai'`,
+ * and on a runner set to any OTHER UTC+4 zone — Muscat, Baku, Mauritius — the
+ * shop and the device read the same wall clock, so every "not the device's"
+ * assertion below compared a string with itself and passed for the wrong
+ * reason. Found under TZ=Asia/Muscat while sweeping the sibling time-clock
+ * suites (see TimeClockView.shiftEdit.test.tsx's header); it never failed on
+ * CI because CI runs in UTC, which is exactly what makes it worth fixing now
+ * rather than when somebody's laptop finds it.
+ *
+ * Checked at THIS FILE'S OWN instants rather than at `Date.now()`: its
+ * fixtures are fixed September dates, and a candidate could match today's
+ * offset without matching theirs across a DST change. The three candidates
+ * sit at +4, -5 and +14, so no device zone can match all three.
+ */
+const ZONE_PROBES = ['2026-09-29T09:00:00Z', '2026-09-30T05:56:00Z'].map(Date.parse);
+const SHOP_ZONE = ['Asia/Dubai', 'America/Toronto', 'Pacific/Kiritimati']
+  .find(z => ZONE_PROBES.every(ms => deviceDiffersFromShop(ms, z)))
+  || 'Asia/Dubai';
 
 const owner: AppUser = { id: 'o1', email: 'owner@shop.test', role: 'owner', workspaceId: 'ws' };
 const staff: AppUser = { id: 'u3', email: 'sanchit@shop.test', role: 'employee', workspaceId: 'ws', hourlyRate: 17 };
