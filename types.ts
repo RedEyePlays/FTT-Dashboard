@@ -1074,6 +1074,21 @@ export interface Location {
    * the one existing data was backfilled to. Exactly one location carries it.
    */
   isDefault?: boolean;
+  /**
+   * DOES THIS STORE BUILD PCs? False hides the feature here. Builds pointing
+   * at it are untouched — the same shape as `active` above: turning it off
+   * hides something, it does not delete work.
+   *
+   * The owner's words were "PC building happens at Brampton. Mississauga
+   * should not see the tab at all." That is a property of the SHOP, not of
+   * each machine — which is why `PcBuild` still has no `locationId` and needs
+   * none, and why no existing build has to be decided about.
+   *
+   * OPTIONAL AND ABSENT MEANS ON. Every store that exists today has no value
+   * here, so nothing changes anywhere until the owner turns it off — and a
+   * single-store workspace never has anything to turn off.
+   */
+  pcBuildsEnabled?: boolean;
   createdAt: number;
   createdBy?: string;
   updatedAt?: number;

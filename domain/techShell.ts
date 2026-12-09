@@ -30,6 +30,25 @@ export const TECH_SCREENS: TechScreen[] = ['repairs', 'pcbuilds'];
  * merely hidden — it cannot be resolved to at all, so revoking the permission
  * while that screen is open falls back to repairs on the next render rather
  * than leaving it up.
+ *
+ * `storeBuilds` is domain/locations.ts's `pcBuildsAt` for the ACTIVE STORE
+ * (multi-store stage 9). A SECOND, INDEPENDENT CONDITION, not a replacement:
+ * a technician without the permission still sees no builds anywhere, and a
+ * technician with it sees none at a store where the shop does not build.
+ *
+ * REQUIRED, not defaulted, so the compiler names every caller rather than a
+ * forgotten one silently keeping the old behaviour.
+ *
+ * AND IT IS WHAT HANDLES THE STORE CHANGING UNDERNEATH THE SCREEN. This runs
+ * on every render, so switching from Brampton to Mississauga with the builds
+ * screen open resolves to repairs on the next one. A technician's shell has
+ * exactly two screens and no navigation, so there is nowhere else to send
+ * them and nothing to explain a refusal with — falling back is the only
+ * coherent answer here, and it is the same fallback as losing the permission.
  */
-export const techScreenFor = (requested: ViewState | TechScreen | undefined, canBuild: boolean): TechScreen =>
-  requested === 'pcbuilds' && canBuild ? 'pcbuilds' : 'repairs';
+export const techScreenFor = (
+  requested: ViewState | TechScreen | undefined,
+  canBuild: boolean,
+  storeBuilds: boolean,
+): TechScreen =>
+  (requested === 'pcbuilds' && canBuild && storeBuilds ? 'pcbuilds' : 'repairs');

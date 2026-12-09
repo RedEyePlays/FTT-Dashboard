@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
-  Store, Plus, Loader2, Check, AlertTriangle, Power, Star, Pencil, X,
+  Store, Plus, Loader2, Check, AlertTriangle, Power, Star, Pencil, X, Cpu,
 } from 'lucide-react';
 import { Location } from '../types';
 import {
@@ -8,7 +8,7 @@ import {
   DEFAULT_BACKFILL_COLLECTIONS, LOCATION_PROBLEM_MESSAGE, LOCATION_TAGGED_COLLECTIONS,
   LocationTaggedCollection, activeLocations, canDeactivate, checkLocation,
   deactivateLocation, defaultLocation, reactivateLocation, renameLocation,
-  seedLocationFrom, setDefaultLocation,
+  seedLocationFrom, setDefaultLocation, pcBuildsAt, setPcBuilds,
 } from '../domain/locations';
 import {
   LocationBackfillProgress, backfillLocationIds, saveLocation,
@@ -118,6 +118,23 @@ export const LocationsPanel: React.FC<{
   };
 
   /**
+   * TURN PC BUILDS OFF AT ONE STORE.
+   *
+   * Confirmed in the same words as closing a store, because it is the same
+   * shape of action: the feature stops appearing HERE and not one build is
+   * touched. No confirmation on turning it back ON — restoring something is
+   * not the move anybody needs protecting from.
+   */
+  const toggleBuilds = async (l: Location) => {
+    setError(null);
+    const on = pcBuildsAt(locations, l.id);
+    if (on && !window.confirm(
+      `Turn PC builds off at ${l.name}?\n\nThe PC Builds tab stops appearing for anyone working at ${l.name}. Nothing is deleted — every existing build stays exactly as it is, and stays visible at a store that does build.`,
+    )) return;
+    await write(setPcBuilds(l, !on, Date.now()));
+  };
+
+  /**
    * Walk every collection to completion, one page at a time.
    *
    * Loops on the cursor each call hands back rather than assuming one call is
@@ -223,6 +240,23 @@ export const LocationsPanel: React.FC<{
                     className="p-1 text-slate-400 hover:text-indigo-600"><Pencil className="w-3.5 h-3.5" /></button>
                   {l.active && !l.isDefault && (
                     <button onClick={() => void makeDefault(l)} className="text-[11px] text-slate-500 hover:text-indigo-600 underline">Make default</button>
+                  )}
+                  {/* WHAT THIS SHOP DOES, beside what it IS. Only offered
+                      once there is more than one store: with one shop there
+                      is nothing to turn off, and a switch implying otherwise
+                      is a question nobody asked. */}
+                  {l.active && list.length > 1 && (
+                    <button onClick={() => void toggleBuilds(l)}
+                      title={pcBuildsAt(locations, l.id)
+                        ? `PC builds are ON at ${l.name} — click to hide the tab here`
+                        : `PC builds are OFF at ${l.name} — click to show the tab here`}
+                      aria-label={`PC builds at ${l.name}`}
+                      aria-pressed={pcBuildsAt(locations, l.id)}
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold ${pcBuildsAt(locations, l.id)
+                        ? 'bg-violet-100 dark:bg-violet-900/40 text-violet-700 dark:text-violet-300'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-400 line-through'}`}>
+                      <Cpu className="w-3 h-3" /> PC builds
+                    </button>
                   )}
                   {l.active ? (
                     <button onClick={() => void close(l)} title="Close this store"

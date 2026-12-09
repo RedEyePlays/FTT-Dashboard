@@ -102,7 +102,7 @@ import { applyBalancePayment, cashPortionOfPayment } from './domain/layaway';
 import { stampPickupWarranty } from './domain/warranty';
 import { expectedCashForDate, expectedCashForDateAt, cashDrawerSummary, drawerCarryOver, openDrawerPatch, ReconciliationInput, drawerStateChange, changesDrawerState, recomputedExpectedCash, recomputedVariance, DrawerAppends, closeDrawerPlan, correctFloatPlan } from './domain/reports';
 import { drawersAt, drawerOn, drawerIdFor, drawerLocationId } from './domain/drawerKey';
-import { locationName, defaultLocation } from './domain/locations';
+import { locationName, defaultLocation, pcBuildsAt } from './domain/locations';
 import { kioskStoreFor } from './domain/kiosk';
 import {
   buildTransfer, applySend, applyReceive, applyCancel, markReceived, markCancelled,
@@ -534,6 +534,25 @@ const App: React.FC = () => {
     activeLocationId, activeLocation, permitted: permittedStores, setActiveLocationId,
   } = useActiveStore(appUser, locations);
   const defaultLocationId = useMemo(() => defaultLocation(locations)?.id || '', [locations]);
+  /**
+   * DOES THE SHOP BUILD PCs WHERE THIS TERMINAL IS (multi-store stage 9)?
+   *
+   * "PC building happens at Brampton. Mississauga should not see the tab at
+   * all." A property of the SHOP, so `PcBuild` keeps no `locationId` and no
+   * existing build has to be decided about.
+   *
+   * Read from the ACTIVE STORE, so it changes the moment somebody switches
+   * stores in the header — which is the case worth designing for: the owner
+   * on PC Builds at Brampton switching to Mississauga. Never from a hardcoded
+   * id or name: a second store taking up PC building later is one switch
+   * flipped and nothing else.
+   *
+   * ANDed with allow('builds.manage') at every use, never instead of it.
+   */
+  const storeBuildsPcs = useMemo(
+    () => pcBuildsAt(locations, activeLocationId),
+    [locations, activeLocationId],
+  );
   /* ------------- WHOSE NUMBERS THE REPORTS SHOW (multi-store stage 5) -------------
    *
    * ONE scope for the Dashboard, Owner Analytics and the Reports tabs, so no
@@ -663,7 +682,10 @@ const App: React.FC = () => {
     p.push({ id: 'pos', label: 'Checkout', keywords: 'sell quick sale pos sales', view: 'pos' });
     if (allow('inventory.add')) p.push({ id: 'quickpurchase', label: 'Quick Purchase', keywords: 'buy purchase device counter cash', view: 'quickpurchase' });
     if (allow('repairs.tech')) p.push({ id: 'repairs', label: 'Repairs', keywords: 'tickets', view: 'repairs' });
-    if (allow('builds.manage')) p.push({ id: 'pcbuilds', label: 'PC Builds', keywords: 'custom pc desktop computer build parts gaming', view: 'pcbuilds' });
+    // THE THIRD ROUTE TO THE TAB, and the easiest to miss: global search
+    // offers views as navigable PAGES. Gating the two nav entries and leaving
+    // this would keep the tab one ⌘K away at a store that does not build.
+    if (allow('builds.manage') && storeBuildsPcs) p.push({ id: 'pcbuilds', label: 'PC Builds', keywords: 'custom pc desktop computer build parts gaming', view: 'pcbuilds' });
     if (allow('sales.complete')) p.push({ id: 'offers', label: 'Offers', keywords: 'wholesale offer quote buyer batch lot bulk sheet', view: 'offers' });
     if (allow('timeclock.use')) p.push({ id: 'timeclock', label: 'Time Clock', keywords: 'clock in out hours shift break payroll pay', view: 'timeclock' });
     if (allow('closeout.view')) p.push({ id: 'closeout', label: 'Close Out', keywords: 'end of day summary lock up reconcile', view: 'closeout' });
@@ -677,7 +699,7 @@ const App: React.FC = () => {
     p.push({ id: 'settings', label: 'Settings', keywords: 'backup preferences', action: 'settings' });
     return p;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [appUser?.role, appUser?.allowProfit, canSeeAnyNote]);
+  }, [appUser?.role, appUser?.allowProfit, canSeeAnyNote, storeBuildsPcs]);
 
   const searchData: SearchData = useMemo(() => ({
     inventory: data,
@@ -687,7 +709,12 @@ const App: React.FC = () => {
     sales: allow('reports.view') ? salesTransactions : [],
     users: allow('users.tech') ? workspaceUsers : [],
     pages: searchPages,
-    // Only so a PART SERIAL finds the custom PC it is inside.
+    // Only so a PART SERIAL finds the custom PC it is inside — and NOT
+    // gated on the store (stage 9). This feeds the warranty answer, whose
+    // result navigates to the SALE rather than to the builds tab, so it
+    // routes nobody into a view that would refuse them; and a covered
+    // machine has to be answerable at either counter. The PAGE entry above,
+    // which IS a route to the tab, is gated.
     builds: pcBuilds,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [data, repairs, customers, salesTransactions, workspaceUsers, searchPages, pcBuilds, appUser?.role, appUser?.allowProfit]);
@@ -3858,10 +3885,13 @@ const App: React.FC = () => {
     // domain/techShell.ts is the ONLY way to move between the two screens, and
     // it is a whitelist: anything that is not the builds screen lands on
     // repairs. The header's brand button also routes through it.
-    const goTech = (v: ViewState) => setTechView(techScreenFor(v, canBuild));
-    // Applied on render too, so revoking the permission while the builds
-    // screen is open falls back to repairs rather than leaving it up.
-    const techScreen = techScreenFor(techView, canBuild);
+    const goTech = (v: ViewState) => setTechView(techScreenFor(v, canBuild, storeBuildsPcs));
+    // Applied on render too, so revoking the permission — OR MOVING TO A
+    // STORE THAT DOES NOT BUILD PCs (stage 9) — while the builds screen is
+    // open falls back to repairs rather than leaving it up. A technician's
+    // shell has two screens and no navigation, so there is nowhere else to
+    // send them and no message to show: falling back IS the answer here.
+    const techScreen = techScreenFor(techView, canBuild, storeBuildsPcs);
     return (
       <div className="min-h-screen bg-slate-50/50 dark:bg-slate-950 pb-10 flex flex-col transition-colors duration-200">
         <AppHeader
@@ -3869,6 +3899,7 @@ const App: React.FC = () => {
           view={techScreen}
           onNavigate={goTech}
           allow={allow}
+          pcBuildsEnabled={storeBuildsPcs}
           userEmail={appUser.email}
           userRole={appUser.role}
           darkMode={darkMode}
@@ -3965,6 +3996,7 @@ const App: React.FC = () => {
         view={view}
         onNavigate={navigate}
         allow={allow}
+        pcBuildsEnabled={storeBuildsPcs}
         storeSlot={<StorePicker active={activeLocation} permitted={permittedStores} onPick={setActiveLocationId} />}
         pageTitle={PAGE_TITLES[view]}
         onOpenDrawer={() => setDrawerOpen(true)}
@@ -4181,6 +4213,17 @@ const App: React.FC = () => {
               // them — scoping it would hide a device they actually bought and have
               // in their hand. Nothing here is a stock figure.
               inventory={data}
+              // THE WARRANTY LOOKUP, AND IT STAYS COMPANY-WIDE (stage 9).
+              //
+              // `builds` reaches WarrantyLookupPanel only so the serial of a
+              // PART inside a custom PC finds the machine it was built into.
+              // "Is this still covered?" is a question a customer asks at
+              // whichever counter they walk into, and a Brampton-built PC
+              // carried to Mississauga is the ordinary case — answering
+              // "no such machine" there would be wrong, not private.
+              //
+              // Turning PC builds off at a store hides the FEATURE, not the
+              // history of what was built: the same rule as closing a store.
               builds={pcBuilds}
               canViewCost={allow('reports.profit.detailed')}
               // The counter kiosk's repair price list, shown to STAFF too
@@ -4251,7 +4294,36 @@ const App: React.FC = () => {
               )
               : <div className="text-center text-slate-400 py-20">You don't have access to offers.</div>
           )}
-          {view === 'pcbuilds' && allow('builds.manage') && (
+          {/*
+            * THE VIEW REFUSES, it is not merely unlinked (stage 9).
+            *
+            * Three ways in that no amount of nav gating closes: a saved URL,
+            * the browser's back button, and having the tab open when the
+            * store is switched — which is the likely one, the owner on PC
+            * Builds at Brampton picking Mississauga from the header.
+            *
+            * A SHORT MESSAGE RATHER THAN A REDIRECT, and rather than a blank
+            * screen. A redirect to the dashboard at the moment somebody
+            * changes store looks like a mis-click and explains nothing; this
+            * names the store and the reason, and the nav is right there. The
+            * technician shell is the one place that DOES fall back, because
+            * it has two screens, no navigation and nowhere to show this.
+            *
+            * NOTHING CAN BE HALF-SAVED ON THE WAY OUT. Every write in
+            * PcBuildsView is called straight from a user event — `patch`,
+            * `put`, `onCreate`, a checkbox's onChange — with no autosave, no
+            * debounce and no timer, so an unmount has nothing in flight to
+            * land. And a build carries no store at all, so a write "against
+            * the wrong store" is not even expressible: the thing that makes
+            * this safe is the same thing that let `PcBuild` keep no
+            * `locationId`. Asserted in domain/pcBuildsStore.test.ts.
+            */}
+          {view === 'pcbuilds' && allow('builds.manage') && !storeBuildsPcs && (
+            <div className="text-center text-slate-400 py-20">
+              PC builds aren't enabled at {storeLabel || 'this store'}.
+            </div>
+          )}
+          {view === 'pcbuilds' && allow('builds.manage') && storeBuildsPcs && (
             <PcBuildsView
               builds={pcBuilds}
               // UNSCOPED, same reasoning as the technician's PcBuildsView above.

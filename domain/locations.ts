@@ -162,6 +162,44 @@ export const setDefaultLocation = (
   return changed;
 };
 
+/* ---------------- What a store does, not who may do it ---------------- */
+
+/**
+ * DOES THIS STORE BUILD PCs?
+ *
+ * The owner's ask: "PC building happens at Brampton. Mississauga should not
+ * see the tab at all." So it is a property of the SHOP — which is why
+ * `PcBuild` carries no `locationId` and needs none.
+ *
+ * TRUE UNLESS A STORE SAID OTHERWISE — ONE RULE, not a list of special
+ * cases. Every "nothing has changed here" situation falls out of the same
+ * fallback rather than earning a branch of its own:
+ *
+ *   • no store list at all, and no active store — a single-shop workspace,
+ *     where there is nothing to turn off and this must be invisible;
+ *   • a store whose `pcBuildsEnabled` was never set, which is every store
+ *     that exists today. No migration, no backfill;
+ *   • an id with no matching document — a stale remembered store, or one
+ *     since removed from the list. A missing document is not an instruction
+ *     to hide a feature.
+ *
+ * Written as one expression on purpose: an earlier draft guarded the first
+ * two cases up front, and mutation testing showed those lines could be
+ * deleted with no test failing anywhere — because the fallback already
+ * answered them. Code that cannot be wrong is code that should not be there.
+ *
+ * NOT A PERMISSION. This answers "does the work happen here", and the caller
+ * must still ask `allow('builds.manage')` separately — a technician without
+ * the permission sees no builds at either shop. The two conditions are
+ * independent and both have to hold.
+ */
+export const pcBuildsAt = (locations: Location[], activeLocationId: string | undefined): boolean =>
+  (locations || []).find(l => l.id === activeLocationId)?.pcBuildsEnabled !== false;
+
+/** Turn PC builds on or off at one store. Writes nothing else. */
+export const setPcBuilds = (l: Location, on: boolean, now: number): Location =>
+  ({ ...l, pcBuildsEnabled: on, updatedAt: now });
+
 /**
  * Locations are never hard-deleted — asserted as a function so the rule is
  * testable and so there is one place that says so, rather than the absence of
