@@ -55,6 +55,21 @@ interface AppHeaderProps {
   /** Notes has no permission of its own — visibility is per note, so App
    *  decides (domain/notes.ts's canOpenNotes) whether this role can reach it. */
   showNotes?: boolean;
+  /**
+   * DOES THE ACTIVE STORE BUILD PCs (multi-store stage 9)?
+   *
+   * A BOOLEAN, not the location list, for the same reason `storeSlot` is a
+   * slot: this header stays unaware that locations exist. App answers the
+   * question with domain/locations.ts's `pcBuildsAt` and passes the answer.
+   *
+   * A SECOND CONDITION, NOT A REPLACEMENT — it is ANDed with
+   * allow('builds.manage') in both places the tab is reachable from, so a
+   * technician without the permission still sees nothing anywhere.
+   *
+   * Defaults to TRUE: a caller that does not pass it, and a single-store
+   * workspace, behave exactly as before.
+   */
+  pcBuildsEnabled?: boolean;
 }
 
 type NavItem = { key: string; label: string; icon: React.ReactNode; view: ViewState; show: boolean };
@@ -70,7 +85,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   darkMode, onToggleTheme, onToggleAiSidebar, onOpenFinder,
   onOpenSettings, onOpenBulk, onStartAdd, onLock, onManualLock, activity = [],
   alerts = [], notifSeenTs = 0, onMarkNotificationsSeen = () => {}, showNotes = true,
-  isRegister = false, onSwitchUser, storeSlot,
+  isRegister = false, onSwitchUser, storeSlot, pcBuildsEnabled = true,
 }) => {
   // Keyboard hint for the global-search bar (⌘K on Mac, Ctrl K elsewhere).
   const modKey = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl ';
@@ -81,7 +96,10 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
     // Beside Repairs and Inventory: a build is bench work that becomes stock,
     // so it belongs where staff already look for both. Gated on its OWN
     // permission — a technician holds 'builds.manage' but not 'inventory.add'.
-    { key: 'pcbuilds', label: 'PC Builds', icon: <Cpu className="w-4 h-4" />, view: 'pcbuilds', show: allow('builds.manage') },
+    // AND where the shop actually builds (stage 9): PC building happens at one
+    // store, which is a fact about the shop rather than about the person, so
+    // it is a second condition on top of the permission — never instead of it.
+    { key: 'pcbuilds', label: 'PC Builds', icon: <Cpu className="w-4 h-4" />, view: 'pcbuilds', show: allow('builds.manage') && pcBuildsEnabled },
     // WHOLESALE OFFERS, beside Customers: an offer is a record about a person
     // you are selling to, not a view of stock. Gated on 'sales.complete' —
     // quoting a buyer is a selling activity and needs no permission of its own.
@@ -255,12 +273,19 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
            * App.tsx to these two values.
            */
           <nav className="ml-auto flex items-center gap-1 sm:gap-2">
-            {allow('builds.manage') ? (
+            {/* THE SECOND PATH TO THE TAB, and it needs the same pair of
+                conditions as the nav list above — the tab is reachable from
+                either, so gating one would leave it reachable from the
+                other. `pcBuildsEnabled` is false at a store that does not
+                build, and then this role's header is exactly what it was
+                before PC Builds existed. */}
+            {allow('builds.manage') && pcBuildsEnabled ? (
               view === 'pcbuilds'
                 ? <NavButton active={false} icon={<Wrench className="w-4 h-4" />} label="My Repairs" onClick={() => onNavigate('repairs')} />
                 : <NavButton active={false} icon={<Cpu className="w-4 h-4" />} label="PC Builds" onClick={() => onNavigate('pcbuilds')} />
             ) : (
-              // No builds permission: exactly the header this role had before.
+              // No builds permission, or no builds at this store: exactly the
+              // header this role had before.
               <NavButton active icon={<Wrench className="w-4 h-4" />} label="Repairs" onClick={() => onNavigate('repairs')} />
             )}
             {ProfileMenu}

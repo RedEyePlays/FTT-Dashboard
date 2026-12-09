@@ -322,6 +322,11 @@ describe('WHAT EACH STAGE DID, AND DID NOT, CHANGE', () => {
       // Stage 8: the Repairs and Drop-offs screens follow the active store.
       // Both go through `scopeRepairs` / `scopeDropOffs` and `recordStore`
       // for the Store column — neither assembles a `locationId` itself.
+      // Stage 9: PC builds turned off at one store. The switch lives on the
+      // Location, so the test that pins it names the field — `pcBuildsAt`
+      // and `setPcBuilds` are the only readers, and `PcBuild` itself still
+      // has no store, which that file also asserts.
+      'domain/pcBuildsStore.test.ts',
       'components/RepairsView.tsx', 'components/DropOffView.tsx',
       'components/repairsStoreScope.test.tsx', 'components/dropOffsStoreScope.test.tsx',
       'components/InventoryView.tsx', 'components/InventoryView.storeScope.test.tsx',
