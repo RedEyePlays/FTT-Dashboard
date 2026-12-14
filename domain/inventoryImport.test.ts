@@ -170,7 +170,7 @@ describe('the preview counts match what will be written', () => {
   });
 
   it('describes itself in one line, naming the skip', () => {
-    expect(describeImportPlan(planImport(rows, INV))).toBe('2 to update · 1 new · 1 conflict (skipped)');
+    expect(describeImportPlan(planImport(rows, INV))).toBe('2 to update · 1 new · 1 conflict (skipped) · 1 ungraded');
     expect(describeImportPlan(planImport([rows[0]], INV))).toBe('1 to update · 0 new');
   });
 
@@ -192,7 +192,7 @@ describe('a genuinely new row still becomes a new item', () => {
     );
     expect(made).toMatchObject({
       id: 'new-id', kind: 'device', sku: 'FTT-000999', item: 'Galaxy S24',
-      purchaseCost: 400, targetSalePrice: 650, deviceStatus: 'ready', condition: 'Good',
+      purchaseCost: 400, targetSalePrice: 650, deviceStatus: 'ready', condition: '',
     });
   });
 

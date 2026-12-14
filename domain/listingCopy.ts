@@ -177,10 +177,15 @@ const pos = (v: unknown): number | undefined =>
  */
 const CONDITION_WORDS: Record<string, string> = {
   New: 'Brand new, sealed',
-  'Like New': 'Like new — no marks',
-  Excellent: 'Excellent — barely a mark',
-  Good: 'Good — light scratches',
-  Fair: 'Fair — visible wear',
+  // 'Like New' KEEPS ITS KEY and now says what Excellent says. It is no
+  // longer offered when grading a unit for sale (domain/deviceSpecs.ts's
+  // SALE_GRADES), but thousands of stored records carry it, and a listing
+  // that said nothing for them would be worse than one that describes them
+  // under the grade they are actually sold at.
+  'Like New': 'Excellent — no visible marks at arm’s length',
+  Excellent: 'Excellent — no visible marks at arm’s length',
+  Good: 'Good — light scratches, no dents or cracks',
+  Fair: 'Fair — visible wear, fully working',
   'For Parts': 'Sold as-is, for parts',
 };
 

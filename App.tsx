@@ -133,6 +133,7 @@ import {
   cancelPendingMove, setCatchUpTreatment, foldAllowed, FOLD_SIGNED_OFF_MESSAGE, pendingMoveFor,
 } from './domain/payGroups';
 import { buildAlerts } from './domain/alerts';
+import { UNGRADED_FILTER, isUngradedForSale } from './domain/deviceSpecs';
 import { changedSettingsSections } from './domain/audit';
 import { settlementDrawerEffect, dropOffAcceptDrawerEffect } from './domain/dropoffs';
 import { InvSection, DEFAULT_INV_SECTION, invPath, parseInvPath } from './domain/inventoryNav';
@@ -729,6 +730,20 @@ const App: React.FC = () => {
 
   // Standing, actionable alerts for the notifications menu (low stock, overdue /
   // unclaimed repairs). Derived from live data already in memory.
+  /**
+   * How many phones and tablets are sitting ungraded.
+   *
+   * Counted here rather than in the Settings panel because this is where the
+   * inventory already is, and a panel that grew its own copy of the shelf to
+   * answer one number would be a second place for the shelf to be wrong.
+   */
+  const ungradedDevices = useMemo(() => data.filter(isUngradedForSale).length, [data]);
+
+  // The Shopify panel's "Review them in Inventory" link. Held here because
+  // InventoryView unmounts on every view change, so the filter has to arrive
+  // with the mount (see its `openWithStatusFilter`).
+  const [invStatusFilter, setInvStatusFilter] = useState<string | undefined>(undefined);
+
   const alerts = useMemo(() => buildAlerts({ inventory: data, repairs, shopifyOrderAlerts, now: Date.now(), agingDays: settings.operations.agingInventoryDays }), [data, repairs, shopifyOrderAlerts, settings.operations.agingInventoryDays]);
 
   /**
@@ -4395,6 +4410,7 @@ const App: React.FC = () => {
               userId={appUser.id}
               section={invSection}
               onSelectSection={goInventory}
+              openWithStatusFilter={invStatusFilter}
               locations={locations}
               transfers={transfers}
               me={appUser}
@@ -4619,7 +4635,15 @@ const App: React.FC = () => {
                  SettingsView stays free of both. SettingsView also leaves the
                  section out of its nav when this is absent. */
               integrationsSlot={appUser.role === 'owner'
-                ? <ShopifyPanel meta={shopifyMeta} />
+                ? <ShopifyPanel
+                    meta={shopifyMeta}
+                    /* WHY THE WEBSITE MAY BE SHORT. An ungraded phone is not
+                       listed, which is right and also invisible from here —
+                       the owner would see a product count under their shelf
+                       with nothing to go on. */
+                    ungradedCount={ungradedDevices}
+                    onReviewUngraded={() => { setInvStatusFilter(UNGRADED_FILTER); goInventory('phones'); }}
+                  />
                 : undefined}
               locationsSlot={
                 <LocationsPanel

@@ -77,7 +77,13 @@ export const photoCredit = (photo: DevicePhoto | null): string | null =>
  * Conditions that need no explanation. Anything else has marks on it, and a
  * buyer who can see them does not ask for a refund about them.
  */
-const CLEAN_CONDITIONS = new Set(['New', 'Like New']);
+// 'Excellent' JOINS THEM, because the grade now MEANS "no visible marks at
+// arm's length" (domain/deviceSpecs.ts's GRADE_GUIDE). Asking for a photo of
+// damage on a unit the shop has just certified has none is asking for a
+// photo of nothing — and 'Like New', which is the same grade under its old
+// name, was already here. Good and Fair still prompt: those grades admit to
+// marks, and a buyer who can see them does not ask for a refund about them.
+const CLEAN_CONDITIONS = new Set(['New', 'Like New', 'Excellent']);
 
 /**
  * Should we ask for a photo of the damage?

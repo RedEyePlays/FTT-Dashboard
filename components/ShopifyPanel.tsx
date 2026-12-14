@@ -52,7 +52,22 @@ export const ShopifyPanel: React.FC<{
   onSyncAll?: () => Promise<ShopifySyncAllResult>;
   /** Injected in tests; the real one is services/shopifyFunctions.ts. */
   onRegisterWebhooks?: () => Promise<ShopifyRegisterResult>;
-}> = ({ meta, onSyncAll = shopifySyncAll, onRegisterWebhooks = shopifyRegisterWebhooks }) => {
+  /**
+   * How many phones and tablets are sitting ungraded right now.
+   *
+   * THE NUMBER THAT EXPLAINS A SHORT WEBSITE. An ungraded unit is not
+   * listed, which is correct and also completely invisible from here — the
+   * owner would see a product count lower than their shelf and have nothing
+   * to go on. Passed in rather than computed because this panel has no
+   * inventory and should not grow one.
+   */
+  ungradedCount?: number;
+  /** Opens Inventory on the Ungraded filter. Absent hides the link. */
+  onReviewUngraded?: () => void;
+}> = ({
+  meta, onSyncAll = shopifySyncAll, onRegisterWebhooks = shopifyRegisterWebhooks,
+  ungradedCount = 0, onReviewUngraded,
+}) => {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<ShopifySyncAllResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -226,10 +241,29 @@ export const ShopifyPanel: React.FC<{
         )}
       </div>
 
+      {/* UNGRADED STOCK, ABOVE THE FOOTNOTE because it is the one number
+          here the owner can act on today. */}
+      {ungradedCount > 0 && (
+        <div className="flex items-start gap-2 rounded-lg px-3 py-2 text-sm bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>
+            <b>{ungradedCount} phone{ungradedCount === 1 ? '' : 's'} or tablet{ungradedCount === 1 ? '' : 's'} {ungradedCount === 1 ? 'is' : 'are'} ungraded</b> and
+            will not be listed. The old item form filled the grade in by itself, so a saved grade
+            is not proof anybody checked the handset — re-check your stock before turning the sync
+            on.
+            {onReviewUngraded && (
+              <> <button type="button" onClick={onReviewUngraded}
+                className="underline font-medium hover:text-amber-900 dark:hover:text-amber-200">Review them in Inventory</button>.</>
+            )}
+          </span>
+        </div>
+      )}
+
       <p className="text-xs text-slate-400">
         Turned off until <code>SHOPIFY_SYNC</code> is set to <code>on</code>. Laptops and desktop
-        PCs are not synced, and a unit with no storage, colour or condition recorded is left off
-        the website until it has them. Order import also needs <code>SHOPIFY_WORKSPACE_ID</code>
+        PCs are not synced. A unit is left off the website until it has a storage, a colour and a
+        <b> grade</b>: ungraded units and anything marked <b>For Parts</b> are never listed, and
+        “Like New” is listed as Excellent. Order import also needs <code>SHOPIFY_WORKSPACE_ID</code>
         {' '}and <code>SHOPIFY_WEBHOOK_URL</code> set, and the processing fee on a Shopify sale is
         recorded as $0 — Shopify does not send it with the order, so net profit on a website sale
         reads slightly high until you fill it in.

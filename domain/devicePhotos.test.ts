@@ -92,9 +92,20 @@ describe('the damage-photo nudge', () => {
     ({ kind: 'device', condition: 'Good', photos: [], ...over }) as InventoryItem;
 
   it('asks when the grade says there is something to see', () => {
-    for (const condition of ['Excellent', 'Good', 'Fair', 'For Parts']) {
+    // 'Excellent' IS NO LONGER ONE OF THEM. The grade now means "no visible
+    // marks at arm's length" (domain/deviceSpecs.ts's GRADE_GUIDE), so asking
+    // for a photo of the damage is asking for a photo of nothing. Good and
+    // Fair still ask: both admit to marks.
+    for (const condition of ['Good', 'Fair', 'For Parts']) {
       expect({ condition, asks: wantsDamagePhoto(device({ condition })) })
         .toEqual({ condition, asks: true });
+    }
+  });
+
+  it('and does NOT ask for a grade that promises there is nothing to see', () => {
+    for (const condition of ['New', 'Like New', 'Excellent']) {
+      expect({ condition, asks: wantsDamagePhoto(device({ condition })) })
+        .toEqual({ condition, asks: false });
     }
   });
 

@@ -423,3 +423,119 @@ test("zeroing a sold-out product writes no variant lookup", async () => {
   assert.equal(outcome, "zeroed");
   assert.equal(db.writes.some(w => w.path.includes("/shopifyVariants/")), false);
 });
+
+/* ===================================================================== *
+ * THE PHOTO CREDIT, ON THE FILE
+ * ===================================================================== */
+
+test("a stock photo is uploaded with its credit in the alt text", () => {
+  // The description carries it on the page; this keeps it attached to the
+  // file itself, so it survives somebody reusing the image elsewhere in
+  // Shopify. The licences are CC-BY / CC-BY-SA — dropping attribution on the
+  // way to a public storefront is a breach, not a tidy-up.
+  const shop = fakeShopify();
+  db.seed("user_data/ws1/inventory/a", phone({
+    photos: [{ id: "p1", url: "https://x/stock.jpg", kind: "stock", credit: "Alice · CC BY-SA 4.0" }],
+  }));
+  return syncProductKey("ws1", KEY, shop.graphql, LOCATION, { brandHint: "Apple", db: store() })
+    .then(() => {
+      const input = shop.op("UpsertProduct")[0].variables.input as { files?: { alt: string }[] };
+      assert.ok(input.files, "no image was sent");
+      assert.equal(input.files![0].alt, "Apple iPhone 13 — photo: Alice · CC BY-SA 4.0");
+    });
+});
+
+test("a REAL photo gets the plain title — the shop took it", () => {
+  const shop = fakeShopify();
+  db.seed("user_data/ws1/inventory/a", phone({ photos: [{ url: "https://x/real.jpg", kind: "real" }] }));
+  return syncProductKey("ws1", KEY, shop.graphql, LOCATION, { brandHint: "Apple", db: store() })
+    .then(() => {
+      const input = shop.op("UpsertProduct")[0].variables.input as { files?: { alt: string }[] };
+      assert.ok(input.files, "no image was sent");
+      assert.equal(input.files![0].alt, "Apple iPhone 13");
+      assert.ok(!input.files![0].alt.includes("photo:"));
+    });
+});
+
+/* ===================================================================== *
+ * A TOKEN SHOPIFY HAS STOPPED ACCEPTING
+ * ===================================================================== */
+
+import { shopifyRequest } from "./shopifySync";
+
+/** A fetch that answers 401 for the first `n` calls, then succeeds. */
+const failingFetch = (n: number) => {
+  const seen: string[] = [];
+  let calls = 0;
+  const fn = (async (_url: string, init: { headers: Record<string, string> }) => {
+    seen.push(init.headers["X-Shopify-Access-Token"]);
+    calls++;
+    if (calls <= n) return { status: 401, ok: false, json: async () => ({}) };
+    return { status: 200, ok: true, json: async () => ({ data: { ok: true } }) };
+  }) as unknown as typeof fetch;
+  return { fn, seen, count: () => calls };
+};
+
+test("A 401 REFRESHES THE TOKEN AND RETRIES ONCE, and the second try succeeds", async () => {
+  // A client credentials token lasts 24 hours, is cached per instance and is
+  // revocable. So an instance CAN hold a token Shopify has stopped taking —
+  // and the old code threw on any non-OK status, which meant every sync from
+  // that instance failed until it was recycled, with nothing in the product
+  // saying why.
+  const f = failingFetch(1);
+  let minted = 0;
+  const body = await shopifyRequest("query X { ok }", {}, {
+    domain: "shop.myshopify.com",
+    getToken: async (force) => { if (force) minted++; return force ? "fresh" : "stale"; },
+    fetchFn: f.fn,
+  });
+
+  assert.deepEqual(body.data, { ok: true });
+  assert.equal(f.count(), 2, "exactly one retry");
+  assert.deepEqual(f.seen, ["stale", "fresh"], "the retry must use a NEW token, not the cached one");
+  assert.equal(minted, 1, "the token is re-minted exactly once");
+});
+
+test("a SECOND 401 throws — that is not a stale token", async () => {
+  // Wrong credentials or a revoked app. Retrying that is a loop that hammers
+  // Shopify while reporting nothing useful.
+  const f = failingFetch(99);
+  await assert.rejects(
+    () => shopifyRequest("query X { ok }", {}, {
+      domain: "shop.myshopify.com",
+      getToken: async () => "whatever",
+      fetchFn: f.fn,
+    }),
+    /401 twice/,
+  );
+  assert.equal(f.count(), 2, "two attempts, then stop");
+});
+
+test("a throttle retry does NOT re-mint the token", async () => {
+  // Only a 401 means the token is the problem. Asking Shopify for a fresh
+  // one on every throttled call would be a request it counts, for nothing.
+  let calls = 0;
+  let minted = 0;
+  const fn = (async () => {
+    calls++;
+    if (calls === 1) {
+      return {
+        status: 200, ok: true,
+        json: async () => ({
+          errors: [{ extensions: { code: "THROTTLED" } }],
+          extensions: { cost: { actualQueryCost: 10, throttleStatus: { currentlyAvailable: 0, restoreRate: 50 } } },
+        }),
+      };
+    }
+    return { status: 200, ok: true, json: async () => ({ data: { ok: true } }) };
+  }) as unknown as typeof fetch;
+
+  const body = await shopifyRequest("query X { ok }", {}, {
+    domain: "shop.myshopify.com",
+    getToken: async (force) => { if (force) minted++; return "tok"; },
+    fetchFn: fn,
+    sleepFn: async () => {},
+  });
+  assert.deepEqual(body.data, { ok: true });
+  assert.equal(minted, 0);
+});

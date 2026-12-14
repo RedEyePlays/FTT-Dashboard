@@ -100,7 +100,8 @@ let cachedToken: { value: string; expiresAt: number } | undefined;
  * credentials token lasts 24 hours and a cold instance asking for a fresh
  * one on every call would be a request Shopify counts and we do not need.
  */
-async function accessToken(): Promise<string> {
+async function accessToken(force = false): Promise<string> {
+  if (force) cachedToken = undefined;
   const direct = SHOPIFY_ADMIN_TOKEN.value().trim();
   if (direct) return direct;
 
@@ -126,26 +127,67 @@ async function accessToken(): Promise<string> {
   return cachedToken.value;
 }
 
+/** Everything one GraphQL call needs that a test cannot have. */
+export interface ShopifyTransport {
+  domain: string;
+  /** `force` asks for a brand new token rather than the cached one. */
+  getToken: (force?: boolean) => Promise<string>;
+  fetchFn?: typeof fetch;
+  sleepFn?: (ms: number) => Promise<void>;
+}
+
 /**
- * One GraphQL call, with the throttle respected.
+ * One GraphQL call, with the throttle respected and an expired token
+ * recovered from.
  *
  * A 200 OK can still be a failure here — the GraphQL Admin API reports
  * errors in the body — so the status code is not the check. THROTTLED comes
  * back that way too, which is why the retry reads the bucket rather than a
  * Retry-After header.
+ *
+ * THE 401, AND WHY IT GETS ITS OWN BRANCH. A client credentials token lasts
+ * 24 hours and is cached per instance; a token is also revocable, and the
+ * cache is refreshed a minute early against a clock that is not Shopify's.
+ * So the instance CAN end up holding a token Shopify has stopped accepting —
+ * and the old code threw on any non-OK status, which meant every sync from
+ * that instance failed until it was recycled. Nothing in the product said
+ * why; the panel just showed "Shopify responded 401" for hours.
+ *
+ * So: clear the cache, fetch a fresh token, try once more. ONCE, and only
+ * once — a second 401 is not a stale token, it is wrong credentials or a
+ * revoked app, and retrying that is a loop that hammers Shopify while
+ * reporting nothing useful.
  */
-export async function callShopify(query: string, variables: Record<string, unknown>): Promise<ShopifyResponse> {
-  const domain = SHOPIFY_STORE_DOMAIN.value().trim();
+export async function shopifyRequest(
+  query: string,
+  variables: Record<string, unknown>,
+  transport: ShopifyTransport,
+): Promise<ShopifyResponse> {
+  const { domain } = transport;
   if (!domain) throw new Error("SHOPIFY_STORE_DOMAIN is not set.");
-  const token = await accessToken();
+  const doFetch = transport.fetchFn ?? fetch;
+  const nap = transport.sleepFn ?? sleep;
 
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const res = await fetch(`https://${domain}/admin/api/${SHOPIFY_API_VERSION}/graphql.json`, {
+  let refreshed = false;
+  let force = false;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    // `force` is only ever true on the one attempt that follows a 401, so a
+    // throttle retry reuses the token it already has.
+    const token = await transport.getToken(force);
+    force = false;
+    const res = await doFetch(`https://${domain}/admin/api/${SHOPIFY_API_VERSION}/graphql.json`, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Shopify-Access-Token": token },
       body: JSON.stringify({ query, variables }),
     });
     const body = (await res.json().catch(() => ({}))) as ShopifyResponse;
+
+    if (res.status === 401) {
+      if (refreshed) throw new Error("Shopify responded 401 twice — check SHOPIFY_ADMIN_TOKEN or the app's credentials.");
+      refreshed = true;
+      force = true;
+      continue;
+    }
 
     const throttled = Array.isArray(body.errors)
       && body.errors.some((e: unknown) =>
@@ -154,7 +196,7 @@ export async function callShopify(query: string, variables: Record<string, unkno
       // Wait for the points the next attempt will need, from the bucket the
       // response just described, rather than a fixed sleep.
       const cost = body.extensions?.cost?.actualQueryCost ?? 100;
-      await sleep(Math.max(1000, backoffMs(body.extensions?.cost?.throttleStatus, cost)));
+      await nap(Math.max(1000, backoffMs(body.extensions?.cost?.throttleStatus, cost)));
       continue;
     }
     if (!res.ok) throw new Error(`Shopify responded ${res.status}.`);
@@ -163,6 +205,13 @@ export async function callShopify(query: string, variables: Record<string, unkno
   }
   throw new Error("Shopify stayed throttled after three attempts.");
 }
+
+/** The real transport: this project's config, Secret Manager and the network. */
+export const callShopify: GraphqlFn = (query, variables) =>
+  shopifyRequest(query, variables, {
+    domain: SHOPIFY_STORE_DOMAIN.value().trim(),
+    getToken: accessToken,
+  });
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
@@ -261,8 +310,16 @@ async function upsertProduct(
   if (!existing) {
     // NEW PRODUCTS ARE NOT BUYABLE. See this file's header.
     input.status = "DRAFT";
-    if (payload.imageUrl) {
-      input.files = [{ originalSource: payload.imageUrl, contentType: "IMAGE", alt: payload.title }];
+    if (payload.image) {
+      // THE CREDIT IN THE ALT TEXT TOO, for a stock photo. The description
+      // carries it on the page (shopifyPolicy.ts's buildProductPayload); this
+      // keeps it attached to the file itself, so it survives somebody later
+      // reusing the image elsewhere in Shopify. A real photo is the shop's
+      // own and gets the plain title — there is nobody to credit.
+      const alt = payload.image.credit
+        ? `${payload.title} — photo: ${payload.image.credit}`
+        : payload.title;
+      input.files = [{ originalSource: payload.image.url, contentType: "IMAGE", alt }];
     }
   }
 

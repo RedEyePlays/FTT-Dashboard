@@ -227,7 +227,12 @@ describe('what it tells the owner is NOT synced', () => {
   it('names the two exclusions, so a missing phone is explained', () => {
     const v = mount(<ShopifyPanel onSyncAll={async () => ({ products: 0, synced: 0, failed: 0 })} />);
     expect(v.text()).toContain('Laptops and desktop');
-    expect(v.text()).toMatch(/storage, colour or condition/);
+    expect(v.text()).toMatch(/storage, a colour and a/);
+    // AND THE GRADE RULES, which are the new reason a phone is missing from
+    // the website — and the one an owner is most likely to hit.
+    expect(v.text()).toContain('ungraded units');
+    expect(v.text()).toContain('For Parts');
+    expect(v.text()).toContain('listed as Excellent');
     v.unmount();
   });
 });

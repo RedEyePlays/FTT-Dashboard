@@ -144,18 +144,61 @@ export function isShowroomEligible(item: Record<string, unknown>): boolean {
 /**
  * A grade code means nothing to a customer, and "Fair" means whatever they
  * fear most. Say what they will actually see when they pick it up.
+ *
+ * ALIGNED WITH domain/deviceSpecs.ts's GRADE_GUIDE, which is where the shop
+ * decided what each grade means. The wording here leads with the grade name
+ * because it is read on a shelf tag and on a listing, where the name is the
+ * headline; the guide is read in a dropdown where the name is already the
+ * label. Same promise, two places it has to fit.
+ *
+ * 'Like New' KEEPS ITS KEY. It is no longer offered when grading a unit for
+ * sale, but thousands of stored records say it, and a kiosk that showed them
+ * nothing at all would be worse than one that shows the sentence those
+ * records were written under.
  */
 const CONDITION_WORDS: Record<string, string> = {
   New: 'Brand new, sealed',
-  'Like New': 'Like new — no marks',
-  Excellent: 'Excellent — barely a mark',
-  Good: 'Good — light scratches',
-  Fair: 'Fair — visible wear',
+  'Like New': 'Excellent — no visible marks at arm’s length',
+  Excellent: 'Excellent — no visible marks at arm’s length',
+  Good: 'Good — light scratches, no dents or cracks',
+  Fair: 'Fair — visible wear, fully working',
   'For Parts': 'Sold as-is, for parts',
 };
 
 export function conditionWords(grade: unknown): string | undefined {
   return CONDITION_WORDS[str(grade)];
+}
+
+/* ---------------- Sale grades: a MIRROR of domain/deviceSpecs.ts ---------------- */
+
+/**
+ * THE SAME LIST AND THE SAME RULE AS domain/deviceSpecs.ts, copied because
+ * `functions/` is its own TypeScript project and cannot import from
+ * `domain/`.
+ *
+ * A COPY IS A LIABILITY, so it is held to the one thing that makes a copy
+ * safe: shopifyPolicy.test.ts reads the domain file and asserts both halves
+ * agree — the list and the alias map. Change one and the other fails, which
+ * is the only reliable way to keep two files saying the same thing when the
+ * compiler cannot see across them.
+ *
+ * Why it has to be here at all: the Shopify sync decides what may be listed,
+ * and "is this unit actually graded" is now part of that decision. The server
+ * cannot take the client's word for it.
+ */
+export const SALE_GRADES = ['New', 'Excellent', 'Good', 'Fair', 'For Parts'] as const;
+export type SaleGrade = typeof SALE_GRADES[number];
+
+const GRADE_ALIASES: Record<string, SaleGrade> = {
+  'like new': 'Excellent',
+};
+
+/** The sale grade of a stored condition, or `null` for ungraded. */
+export function saleGrade(condition: unknown): SaleGrade | null {
+  const raw = typeof condition === 'string' ? condition.trim().toLowerCase() : '';
+  if (!raw) return null;
+  if (GRADE_ALIASES[raw]) return GRADE_ALIASES[raw];
+  return SALE_GRADES.find(g => g.toLowerCase() === raw) ?? null;
 }
 
 /* ---------------- Building the public objects ---------------- */
