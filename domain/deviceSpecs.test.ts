@@ -6,6 +6,7 @@ import {
   hasPhoneFields, hasLaptopFields, hasBrandModel, hasCondition, requiresItemName,
   laptopSpecLine, strandedFields, LAPTOP_SPEC_FIELDS,
   laptopPrintSpecs, printsLaptopLayout, storageRamSlot,
+  GRADE_GUIDE, SALE_GRADES, gradeRequiredForSale, isUngradedForSale, saleGrade,
   normalizeScreenSize, screenSizeWarning, LAPTOP_SCREEN_MIN_IN, LAPTOP_SCREEN_MAX_IN,
 } from './deviceSpecs';
 import { INV_SECTIONS } from './inventoryNav';
@@ -557,5 +558,74 @@ describe('screenSizeWarning — the 5.6" that nobody caught', () => {
     expect(screenSizeWarning(undefined)).toBeNull();
     expect(screenSizeWarning('QHD')).toBeNull();
     expect(screenSizeWarning('13-14')).toBeNull();
+  });
+});
+
+
+/* ---------------- Sale grades ---------------- */
+
+describe('saleGrade', () => {
+  it('maps the retired "Like New" onto Excellent', () => {
+    // They were two names for one phone. Two names meant two Shopify
+    // variants of the same model at two prices.
+    expect(saleGrade('Like New')).toBe('Excellent');
+  });
+
+  it('keeps every grade the shop actually sells on', () => {
+    for (const g of SALE_GRADES) expect(saleGrade(g)).toBe(g);
+  });
+
+  it('returns null — Ungraded — for nothing, blank space and a word nobody defined', () => {
+    // NULL IS A REAL ANSWER. The form used to seed "Good" on an untouched
+    // record, so a stored grade was never evidence anybody looked at the
+    // phone. Nothing here guesses at the nearest grade.
+    expect(saleGrade('')).toBeNull();
+    expect(saleGrade(undefined)).toBeNull();
+    expect(saleGrade(' ')).toBeNull();
+    expect(saleGrade('Mint')).toBeNull();
+    expect(saleGrade(null)).toBeNull();
+    expect(saleGrade(7)).toBeNull();
+  });
+
+  it('reads a spreadsheet\'s casing, because "good" and "Good" are one phone', () => {
+    expect(saleGrade('good')).toBe('Good');
+    expect(saleGrade('  FOR PARTS ')).toBe('For Parts');
+    expect(saleGrade('like new')).toBe('Excellent');
+  });
+
+  it('does not offer "Like New" as a grade to choose', () => {
+    expect(SALE_GRADES).not.toContain('Like New' as never);
+    expect(SALE_GRADES).toEqual(['New', 'Excellent', 'Good', 'Fair', 'For Parts']);
+  });
+
+  it('says what each grade means in words two people can check', () => {
+    for (const g of SALE_GRADES) expect(GRADE_GUIDE[g].length).toBeGreaterThan(10);
+    expect(GRADE_GUIDE.New).toMatch(/[Ss]ealed/);
+    expect(GRADE_GUIDE['For Parts']).toMatch(/[Nn]ot fully working/);
+  });
+});
+
+describe('who has to be graded', () => {
+  it('is phones and tablets — exactly what the website lists', () => {
+    expect(gradeRequiredForSale('Phone')).toBe(true);
+    expect(gradeRequiredForSale('Tablet')).toBe(true);
+    // A laptop has no Condition field at all; a console or a watch is sold
+    // across a counter with the customer holding it.
+    for (const t of ['Laptop', 'Console', 'Watch', 'Desktop PC', 'Other'] as DeviceType[]) {
+      expect(gradeRequiredForSale(t)).toBe(false);
+    }
+  });
+
+  it('isUngradedForSale finds exactly the units somebody has to look at', () => {
+    const dev = (p: Partial<InventoryItem>) => ({ kind: 'device', deviceType: 'Phone', ...p } as InventoryItem);
+    expect(isUngradedForSale(dev({ condition: '' }))).toBe(true);
+    expect(isUngradedForSale(dev({ condition: 'Mint' }))).toBe(true);
+    expect(isUngradedForSale(dev({ condition: 'Good' }))).toBe(false);
+    // 'Like New' IS graded — it reads as Excellent, so it is not on the
+    // review list. Nothing rewrites the record.
+    expect(isUngradedForSale(dev({ condition: 'Like New' }))).toBe(false);
+    // A laptop and an accessory are never on it.
+    expect(isUngradedForSale(dev({ deviceType: 'Laptop', condition: '' }))).toBe(false);
+    expect(isUngradedForSale({ kind: 'accessory', condition: '' } as InventoryItem)).toBe(false);
   });
 });

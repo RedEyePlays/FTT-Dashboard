@@ -39,7 +39,8 @@ import { ResponsiveDialog, EmptyState } from './responsive';
 import { InvSection, INV_SECTIONS } from '../domain/inventoryNav';
 import {
   inTab, tabKind, tabAddsType, tabNeedsTypePicker, effectiveDeviceType,
-  laptopSpecLine, OTHER_DEVICE_TYPES, hasLaptopFields, DEVICE_CONDITIONS,
+  laptopSpecLine, OTHER_DEVICE_TYPES, hasLaptopFields,
+  SALE_GRADES, UNGRADED_FILTER, gradeRequiredForSale, isUngradedForSale, saleGrade,
 } from '../domain/deviceSpecs';
 import { TransferModal } from './TransferModal';
 import { InTransitPanel } from './InTransitPanel';
@@ -71,6 +72,17 @@ interface Props {
   canViewCost?: boolean;    // owner/authorized — show purchase cost on mobile cards
   userId?: string;          // signed-in user's uid — scopes remembered filters so they never leak between accounts
   section: InvSection;              // active inventory section (URL-driven)
+  /**
+   * A filter to open on, overriding the remembered one, ONCE.
+   *
+   * Settings' Shopify panel links here to show the ungraded units it just
+   * counted, and a link that landed on the grid under whatever filter the
+   * user last left would simply not work. Applied on mount only — this
+   * component unmounts when the view changes, so arriving from that link is
+   * a fresh mount — and the user's own choice from then on is theirs again
+   * and is what gets remembered.
+   */
+  openWithStatusFilter?: string;
   onSelectSection: (s: InvSection) => void; // switch section (updates the route)
   onSave: (item: InventoryItem) => void;
   /** Photo uploads need the workspace and the acting user. */
@@ -213,8 +225,10 @@ const DateCell: React.FC<{ value?: string; onChange: (v: string) => void; classN
 };
 
 const DEVICE_TYPES: DeviceType[] = ['Phone', 'Tablet', 'Laptop', 'Console', 'Watch', 'Desktop PC', 'Other'];
-// The one list, beside the rule about which devices have a condition at all.
-const CONDITIONS = DEVICE_CONDITIONS;
+// THE SALE GRADES. The grid edits what a unit is SOLD as, so it offers the
+// same five the item form does — "Like New" is no longer one of them, and a
+// stored "Like New" renders as Excellent below rather than being rewritten.
+const CONDITIONS: string[] = [...SALE_GRADES];
 const STATUS_OPTS: { value: DeviceStatus; label: string }[] = [
   { value: 'pending_purchase', label: 'Pending Purchase' },
   { value: 'pending_repair', label: 'Pending Repair' },
@@ -228,10 +242,26 @@ const STATUS_OPTS: { value: DeviceStatus; label: string }[] = [
 // domain/alerts.ts's pendingRepairIssues).
 const FLAG_STALE_REPAIR = 'flag:stale_repair';
 const FLAG_ORPHANED_REPAIR = 'flag:orphan_repair';
+/**
+ * UNGRADED — the filter this PR exists to give the owner.
+ *
+ * Every phone and tablet on the shelf whose grade is blank or is a word that
+ * is no longer a grade. It is the review list: the old form seeded "Good" on
+ * an untouched record, so nothing can tell a real grade from a defaulted one
+ * and nothing should try — somebody has to look at the handsets. This is how
+ * they find the ones that at least admit they have not been looked at.
+ *
+ * A FILTER, NOT A WALL, like every other entry here: the units are all still
+ * in the grid, this just narrows to them.
+ */
+const FLAG_UNGRADED = UNGRADED_FILTER;
 const FLAG_OPTS: { value: string; label: string }[] = [
+  { value: FLAG_UNGRADED, label: 'Ungraded' },
   { value: FLAG_STALE_REPAIR, label: `In repair > ${PENDING_REPAIR_STALE_DAYS} days` },
   { value: FLAG_ORPHANED_REPAIR, label: 'In repair · no open ticket' },
 ];
+
+
 
 const STATUS_CELL: Record<DeviceStatus, string> = {
   pending_purchase: 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300',
@@ -452,10 +482,33 @@ const SPEC_COLS = ['cpu', 'ram', 'storageType', 'screenSize', 'gpu'];
  */
 const STATUS_COL = 'deviceStatus';
 
+/**
+ * CONDITION IS NO LONGER HIDDEN BY DEFAULT, and that is most of why this
+ * change exists.
+ *
+ * It was hidden on every tab, which is how the shelf came to be full of
+ * records carrying a grade nobody ever looked at the phone to decide: the
+ * form seeded one and the grid never showed it, so there was nowhere the
+ * mistake could be noticed. Making grades real means putting them in front of
+ * somebody.
+ *
+ * NOT by touching `DEFAULT_HIDDEN` — see the trap above it. Removed from the
+ * per-tab lists instead, which is the branch a tab the owner has never
+ * customised actually takes.
+ *
+ * ONE THING THIS DELIBERATELY DOES NOT DO: second-guess a saved layout that
+ * hid Condition. A genuinely customised set (`legacyCustomised`) still wins
+ * and still hides it. But a saved set of exactly `['condition']` is
+ * INDISTINGUISHABLE from "has never touched a column" — the component writes
+ * the default to localStorage on mount, so after one visit every untouched
+ * browser holds that exact value. Honouring it would hide the column again
+ * for every existing owner, which is the opposite of the point. Laptops keeps
+ * it hidden, because a laptop has no Condition at all.
+ */
 const TAB_HIDDEN_DEFAULT: Partial<Record<InvSection, string[]>> = {
-  // PHONES: exactly today's layout. The five spec columns are new, so hiding
-  // them here is not a change to what anybody currently sees.
-  phones: [STATUS_COL, 'condition', ...SPEC_COLS],
+  // PHONES: today's layout, plus Condition now shown. The five spec columns
+  // are new, so hiding them here is not a change to what anybody sees.
+  phones: [STATUS_COL, ...SPEC_COLS],
   // LAPTOPS: the specs, and none of the phone fields.
   //
   // `batteryHealth` and `color` go because they are ALWAYS BLANK on a laptop —
@@ -473,16 +526,16 @@ const TAB_HIDDEN_DEFAULT: Partial<Record<InvSection, string[]>> = {
   // a PC simply leaves them blank. The laptop specs are hidden because four of
   // five of those kinds have no use for them; a desktop PC that does is one
   // toggle away, and a build's parts live on the build itself.
-  other: [STATUS_COL, 'condition', ...SPEC_COLS],
+  other: [STATUS_COL, ...SPEC_COLS],
   // SOLD spans every type, so it keeps a NEUTRAL set — today's columns. Any
   // type-specific guess here would be wrong for most of the rows in it.
-  sold: [STATUS_COL, 'condition', ...SPEC_COLS],
+  sold: [STATUS_COL, ...SPEC_COLS],
   // IN TRANSIT spans types for the same reason Sold does — a phone and a
   // laptop can be in the same car (multi-store stage 4) — so it takes the
   // same neutral set. Without an entry here it would fall through to the
   // legacy per-kind default, which no longer hides the spec columns now that
   // they are real, and the tab would show CPU and GPU on a list of phones.
-  intransit: [STATUS_COL, 'condition', ...SPEC_COLS],
+  intransit: [STATUS_COL, ...SPEC_COLS],
 };
 
 /**
@@ -587,7 +640,7 @@ const PhotoThumb: React.FC<{ item: InventoryItem; onClick: () => void }> = ({ it
   );
 };
 
-export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activity, auditLogs = [], canViewCost = false, userId, section, onSelectSection, onSave, workspaceId, currentUserId, onFindStockPhoto, deviceWarrantyDays, onUpdate, onDelete, onGenerateSku, previewSku, onSeed, repairs = [], customers, onCreateCustomer, onCreateRepair, onOpenRepair, notes, noteRole, onOpenNote, onSellSelection,
+export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activity, auditLogs = [], canViewCost = false, userId, section, onSelectSection, openWithStatusFilter, onSave, workspaceId, currentUserId, onFindStockPhoto, deviceWarrantyDays, onUpdate, onDelete, onGenerateSku, previewSku, onSeed, repairs = [], customers, onCreateCustomer, onCreateRepair, onOpenRepair, notes, noteRole, onOpenNote, onSellSelection,
   locations = [], transfers = [], me, activeLocationId = '',
   onSendTransfer, onReceiveTransfer, onCancelTransfer }) => {
   /* ===================================================================== *
@@ -729,6 +782,13 @@ export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activi
   }, [query]);
   const [sort, setSort] = useState<Sort | null>(null);
   const [statusFilter, setStatusFilter] = usePersistedFilter<string>('inv_status_filter', userId, 'all');
+  // See `openWithStatusFilter`. A ref, not a dependency: this must fire once
+  // on arrival and never fight the user afterwards.
+  const openedWith = useRef<string | undefined>(openWithStatusFilter);
+  useEffect(() => {
+    if (openedWith.current) { setStatusFilter(openedWith.current); openedWith.current = undefined; }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // The Sold tab's own type filter — Sold holds every sold device, so this is
   // how "which laptops did we sell" gets asked without splitting the tab.
   const [soldType, setSoldType] = usePersistedFilter<string>('inv_sold_type', userId, 'all');
@@ -875,7 +935,8 @@ export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activi
   // Transit tab needs. Two pipelines, one set of rules.
   const devicePipeline = (list: InventoryItem[]) => {
     let r = list.filter(i => kindOf(i) === 'device' && matchesQuery(i));
-    if (statusFilter === FLAG_STALE_REPAIR) r = r.filter(i => isStalePendingRepair(i, repairs, Date.now()));
+    if (statusFilter === FLAG_UNGRADED) r = r.filter(isUngradedForSale);
+    else if (statusFilter === FLAG_STALE_REPAIR) r = r.filter(i => isStalePendingRepair(i, repairs, Date.now()));
     else if (statusFilter === FLAG_ORPHANED_REPAIR) r = r.filter(i => isOrphanedPendingRepair(i, repairs));
     else if (statusFilter !== 'all') r = r.filter(i => i.deviceStatus === statusFilter);
     // Default order: oldest Date In first, so aging stock surfaces at the top and
@@ -2681,6 +2742,28 @@ const SheetRow: React.FC<RowProps> = ({
                   {c.options!.map(o => <option key={o.value} value={o.value}>{STATUS_SHORT[o.value as DeviceStatus] ?? o.label}</option>)}
                 </select>
               </div>
+            ) : c.key === 'condition' ? (
+              /*
+               * THE GRADE CELL, with two jobs the plain select below cannot do.
+               *
+               * UNGRADED IS SHOWN AS A STATE, in amber, not as an empty cell.
+               * An empty cell reads as "nothing to see"; this is the single
+               * most important thing on the row to fix, and it is what the
+               * Ungraded filter collects.
+               *
+               * A STORED 'Like New' READS AS Excellent. The record is not
+               * rewritten — it says what somebody assessed — but the grid
+               * shows the grade it is actually sold under, so the shelf, the
+               * kiosk and the website all say one thing.
+               */
+              <div className="px-2 py-1 flex items-center gap-1 min-w-0">
+                <select value={saleGrade(i.condition) ?? ''}
+                  onChange={e => onUpdate(i.id, 'condition', e.target.value)}
+                  className={`${cellBase} ${emph(c)} min-w-0 flex-1 ${saleGrade(i.condition) ? '' : 'text-amber-700 dark:text-amber-400 font-semibold'}`}>
+                  <option value="">Ungraded</option>
+                  {c.options!.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                </select>
+              </div>
             ) : (
               <select value={(i[c.key as keyof InventoryItem] as any) ?? ''} onChange={e => onUpdate(i.id, c.key as keyof InventoryItem, e.target.value)} className={`${cellBase} ${emph(c)}`}>
                 {c.options!.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
@@ -3116,6 +3199,16 @@ const InvCard: React.FC<{
         </Row>
         {isDevice && i.imei && <Row label="IMEI / Serial"><span className="font-mono">{i.imei}</span></Row>}
         {isDevice && (i.storage || i.color) && <Row label="Storage / Color">{[i.storage, i.color].filter(Boolean).join(' · ') || '—'}</Row>}
+        {/* THE GRADE, on the card as well as the grid. The card has no
+            Condition column to un-hide, so without this a phone checked on a
+            handset is the one place the ungraded unit stays invisible. */}
+        {isDevice && gradeRequiredForSale(effectiveDeviceType(i)) && (
+          <Row label="Grade">
+            {saleGrade(i.condition)
+              ? saleGrade(i.condition)
+              : <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">Ungraded</span>}
+          </Row>
+        )}
         <Row label="Sale price"><span className="font-semibold">{money(salePriceOf(i))}</span></Row>
         {canViewCost && <Row label="Purchase cost">{money(costOf(i))}</Row>}
         <Row label="Date added">{i.date || '—'}</Row>

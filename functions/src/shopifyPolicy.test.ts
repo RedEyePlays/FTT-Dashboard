@@ -1,10 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { SALE_GRADES, saleGrade } from "./showroomPolicy";
+import * as fs from "fs";
+import * as path from "path";
 import { FORBIDDEN_ITEM_FIELDS } from "./showroomPolicy";
 import {
   DEBOUNCE_MS, OPTION_NAMES, SHOPIFY_API_VERSION, SYNCABLE_DEVICE_TYPES,
   ShopifyProductPayload, backoffMs, batteryRange, buildProductPayload, describeGroup,
-  groupImageUrl, groupKey, inventoryQuantitiesInput, isSyncable, keysToRecompute, normalize,
+  groupImage, groupKey, inventoryQuantitiesInput, isSyncable, keysToRecompute, normalize,
   payloadHash, productHandle, productKeysToRecompute, shouldSkipSync, syncEnabled,
   variantPrice, variantSku,
 } from "./shopifyPolicy";
@@ -268,20 +271,47 @@ test("NO READING MEANS NO CLAIM — silence beats a figure nobody measured", () 
   assert.ok(!text.includes("Battery"));
 });
 
-test("the description uses conditionWords and states the warranty", () => {
+test("the description uses the GRADE's words and states the warranty", () => {
   const text = describeGroup([stored({ condition: "Good", batteryHealth: "90%" })]);
   assert.ok(text.includes("Good — light scratches"), text);
   assert.ok(text.includes("Battery health 90%"), text);
   assert.ok(text.includes("3-month"), text);
+  // THE HONEST SENTENCE ABOUT GROUPING. One product, several handsets, one
+  // photograph — a buyer who is not told that reasonably believes they are
+  // buying the phone in the picture.
+  assert.ok(text.includes("not the exact one pictured"), text);
+});
+
+test("a unit stored as 'Like New' describes itself as Excellent", () => {
+  // Or the description would call it something the variant option does not,
+  // which reads as two different phones on one page.
+  const text = describeGroup([stored({ condition: "Like New" })]);
+  assert.ok(text.includes("Excellent"), text);
+  assert.ok(!text.includes("Like new"), text);
 });
 
 test("a real photo wins over a stock one, and a stock one is better than none", () => {
-  assert.equal(groupImageUrl([stored()]), "https://x/real.jpg");
+  assert.equal(groupImage([stored()])?.url, "https://x/real.jpg");
   const stockOnly = stored({ photos: [{ id: "p1", url: "https://x/stock.jpg", kind: "stock" }] });
-  assert.equal(groupImageUrl([stockOnly]), "https://x/stock.jpg");
+  assert.equal(groupImage([stockOnly])?.url, "https://x/stock.jpg");
   // Any unit in the group can supply it.
-  assert.equal(groupImageUrl([stored({ photos: [] }), stored()]), "https://x/real.jpg");
-  assert.equal(groupImageUrl([stored({ photos: [] })]), undefined);
+  assert.equal(groupImage([stored({ photos: [] }), stored()])?.url, "https://x/real.jpg");
+  assert.equal(groupImage([stored({ photos: [] })]), undefined);
+});
+
+test("A STOCK PHOTO CARRIES ITS CREDIT OUT OF THE BUILDING, and a real one does not", () => {
+  // The Wikimedia photos are CC-BY / CC-BY-SA. Dropping the attribution on
+  // the way to a public storefront is a licence breach, not a tidy-up — and
+  // the first version of this function returned a bare URL, which is exactly
+  // how it got dropped.
+  const stockOnly = stored({
+    photos: [{ id: "p1", url: "https://x/stock.jpg", kind: "stock", credit: "Alice · CC BY-SA 4.0" }],
+  });
+  assert.deepEqual(groupImage([stockOnly]), { url: "https://x/stock.jpg", credit: "Alice · CC BY-SA 4.0" });
+
+  // The shop took this one. There is nobody to credit, and a credit line on
+  // it would be a false claim about who owns it.
+  assert.equal(groupImage([stored()])?.credit, undefined);
 });
 
 /* ===================================================================== *
@@ -490,9 +520,134 @@ test("a missing throttle status does not stall the sync", () => {
 test("the payload is only ever the fields this module builds", () => {
   const payload: ShopifyProductPayload = buildProductPayload([stored()])!;
   assert.deepEqual(Object.keys(payload).sort(), [
-    "descriptionHtml", "handle", "imageUrl", "productOptions", "productType", "title", "variants", "vendor",
+    "descriptionHtml", "handle", "image", "productOptions", "productType", "title", "variants", "vendor",
   ]);
   assert.deepEqual(Object.keys(payload.variants[0]).sort(), [
     "description", "groupKey", "onHand", "optionValues", "price", "sku",
   ]);
+});
+
+/* ===================================================================== *
+ * SALE GRADES
+ * ===================================================================== */
+
+test("THE MIRROR AGREES WITH domain/deviceSpecs.ts, list and aliases", () => {
+  // `functions/` is its own TypeScript project and cannot import from
+  // `domain/`, so the grades exist twice. A copy is a liability; this is the
+  // one thing that makes it a safe one. Change either file and this fails.
+  const src = fs.readFileSync(
+    path.join(__dirname, "..", "..", "domain", "deviceSpecs.ts"), "utf8",
+  );
+
+  const list = /export const SALE_GRADES = \[([^\]]+)\]/.exec(src);
+  assert.ok(list, "could not find SALE_GRADES in domain/deviceSpecs.ts — has it moved?");
+  const domainGrades = list![1].split(",").map(s => s.trim().replace(/^['"]|['"]$/g, "")).filter(Boolean);
+  assert.deepEqual(domainGrades, [...SALE_GRADES]);
+
+  const aliases = /const GRADE_ALIASES: Record<string, SaleGrade> = \{([\s\S]*?)\}/.exec(src);
+  assert.ok(aliases, "could not find GRADE_ALIASES in domain/deviceSpecs.ts");
+  assert.match(aliases![1], /'like new':\s*'Excellent'/);
+  // And the copy here behaves the same way, which is what actually matters.
+  assert.equal(saleGrade("Like New"), "Excellent");
+});
+
+test("the grades are the five the shop sells on, and 'Like New' is not one", () => {
+  assert.deepEqual([...SALE_GRADES], ["New", "Excellent", "Good", "Fair", "For Parts"]);
+  for (const g of SALE_GRADES) assert.equal(saleGrade(g), g);
+  assert.equal(saleGrade("like new"), "Excellent");
+  for (const v of ["", "   ", "Mint", undefined, null, 7]) assert.equal(saleGrade(v), null);
+});
+
+/* ===================================================================== *
+ * WHAT THE GRADE DECIDES
+ * ===================================================================== */
+
+test("AN UNGRADED UNIT IS NEVER LISTED", () => {
+  // The item form used to seed "Good" on an untouched record, so a stored
+  // grade was not evidence anybody looked at the phone. A listing that says
+  // "Good" because a form field defaulted is not a description, it is a
+  // guess with a price on it.
+  assert.equal(isSyncable(stored({ condition: "" })), false);
+  assert.equal(isSyncable(stored({ condition: "   " })), false);
+  assert.equal(isSyncable(stored({ condition: "Mint" })), false);
+});
+
+test("AND NEITHER IS A 'For Parts' UNIT", () => {
+  // Not fully working, sold as-is: that is a conversation about what exactly
+  // is wrong with it, not something to post to a storefront where the whole
+  // transaction happens without anybody speaking.
+  assert.equal(isSyncable(stored({ condition: "For Parts" })), false);
+});
+
+test("every grade that CAN be sold online is", () => {
+  for (const g of ["New", "Excellent", "Good", "Fair", "Like New"]) {
+    assert.equal(isSyncable(stored({ condition: g })), true, g);
+  }
+});
+
+test("'Like New' and 'Excellent' are ONE variant, not two", () => {
+  // Two names for one phone meant two Shopify variants of the same model at
+  // two prices — the shop apparently selling two things it cannot tell
+  // apart.
+  assert.equal(groupKey(stored({ condition: "Like New" })), groupKey(stored({ condition: "Excellent" })));
+  assert.notEqual(groupKey(stored({ condition: "Good" })), groupKey(stored({ condition: "Excellent" })));
+  // And an ungraded or For Parts unit has no group at all.
+  assert.equal(groupKey(stored({ condition: "" })), undefined);
+  assert.equal(groupKey(stored({ condition: "For Parts" })), undefined);
+});
+
+test("the Condition option a customer picks reads 'Excellent', never 'Like New'", () => {
+  const payload = buildProductPayload([stored({ condition: "Like New" })])!;
+  const option = payload.productOptions.find(o => o.name === "Condition")!;
+  assert.deepEqual(option.values, [{ name: "Excellent" }]);
+  assert.equal(
+    payload.variants[0].optionValues.find(o => o.optionName === "Condition")!.name,
+    "Excellent",
+  );
+});
+
+test("two units, one 'Like New' and one 'Excellent', are a quantity of 2", () => {
+  const payload = buildProductPayload([
+    stored({ id: "a", condition: "Like New" }),
+    stored({ id: "b", condition: "Excellent" }),
+  ])!;
+  assert.equal(payload.variants.length, 1);
+  assert.equal(payload.variants[0].onHand, 2);
+});
+
+test("an ungraded unit is simply absent from the payload, not listed as blank", () => {
+  const payload = buildProductPayload([
+    stored({ id: "a", condition: "Good" }),
+    stored({ id: "b", condition: "" }),
+    stored({ id: "c", condition: "For Parts" }),
+  ])!;
+  assert.equal(payload.variants.length, 1);
+  assert.equal(payload.variants[0].onHand, 1);
+});
+
+test("a product with nothing but ungraded units is no product at all", () => {
+  assert.equal(buildProductPayload([stored({ condition: "" }), stored({ condition: "Mint" })]), undefined);
+});
+
+/* ===================================================================== *
+ * THE PHOTO CREDIT, ON THE PAGE
+ * ===================================================================== */
+
+test("a stock photo's credit goes into the product description", () => {
+  const payload = buildProductPayload([stored({
+    photos: [{ id: "p1", url: "https://x/stock.jpg", kind: "stock", credit: "Alice · CC BY-SA 4.0" }],
+  })])!;
+  assert.ok(payload.descriptionHtml.includes("Photo credit: Alice"), payload.descriptionHtml);
+  assert.deepEqual(payload.image, { url: "https://x/stock.jpg", credit: "Alice · CC BY-SA 4.0" });
+});
+
+test("a real photo gets NO credit line — there is nobody to credit", () => {
+  const payload = buildProductPayload([stored()])!;
+  assert.ok(!payload.descriptionHtml.includes("Photo credit"), payload.descriptionHtml);
+  assert.equal(payload.image?.credit, undefined);
+});
+
+test("the grouping promise is on the product page, not only the variant", () => {
+  const payload = buildProductPayload([stored()])!;
+  assert.ok(payload.descriptionHtml.includes("not the exact one pictured"), payload.descriptionHtml);
 });

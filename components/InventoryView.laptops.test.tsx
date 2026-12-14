@@ -172,11 +172,29 @@ describe("a phone's form is unchanged", () => {
         onSave={onSave} onGenerateSku={async () => 'INV-000002'} onClose={() => {}} />,
     );
     setValue(v.host.querySelector('input[placeholder="Scan or type IMEI"]') as HTMLInputElement, '351234567890123');
+    pickGrade(v);
     await act(async () => { click(v.button('Save')); });
     expect(onSave).toHaveBeenCalledTimes(1);
     v.unmount();
   });
 });
+
+
+/**
+ * Pick a sale grade in the open form.
+ *
+ * A PHONE NO LONGER SAVES AS "Ready for Sale" UNGRADED (this PR), and both
+ * tests below are about identity rules rather than grading — so they grade
+ * the unit and go on testing what they were testing. The grade rule has its
+ * own tests in ItemFormModal.grading.test.tsx.
+ */
+const pickGrade = (v: { selects: () => HTMLSelectElement[] }, grade = 'Good') => {
+  const sel = v.selects().find(s => Array.from(s.options).some(o => o.value === 'For Parts'))!;
+  act(() => {
+    sel.value = grade;
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+};
 
 describe('editing an existing item', () => {
   it('OFFERS THE TYPE PICKER, so a mistyped row can be put right', () => {
@@ -236,6 +254,7 @@ describe('ADDING FROM THE LAPTOPS TAB', () => {
     expect(v.labels()).toContain('Carrier');
     expect(v.labels()).not.toContain('CPU');
     setValue(field(v.host, 'Item Name (override)'), 'iPhone 14');
+    pickGrade(v);
     await act(async () => { click(v.button('Save')); });
     expect((onSave.mock.calls[0][0] as InventoryItem).deviceType).toBe('Phone');
     v.unmount();

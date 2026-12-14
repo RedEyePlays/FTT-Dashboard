@@ -63,14 +63,20 @@ describe('device facts', () => {
   it('say what the advert needs: model, storage, colour, condition, battery, warranty', () => {
     expect(facts()).toMatchObject({
       kind: 'device', brand: 'Apple', model: 'iPhone 13 Pro', storage: '256GB',
-      colour: 'Graphite', condition: 'Good — light scratches', batteryHealth: '92%',
+      colour: 'Graphite', condition: 'Good — light scratches, no dents or cracks', batteryHealth: '92%',
       warrantyDays: 90, hasPhotos: false,
     });
   });
 
   it('use the SAME plain condition wording the counter kiosk uses', () => {
-    expect(plainCondition('Good')).toBe('Good — light scratches');
-    expect(plainCondition('Like New')).toBe('Like new — no marks');
+    expect(plainCondition('Good')).toBe('Good — light scratches, no dents or cracks');
+    // 'Like New' IS NO LONGER OFFERED when grading a unit for sale, but
+    // thousands of stored records say it — and it is the same phone as
+    // Excellent, so it now reads as Excellent rather than as a second name
+    // for one grade. The key stays, which is what keeps those records
+    // describable at all.
+    expect(plainCondition('Like New')).toBe(plainCondition('Excellent'));
+    expect(plainCondition('Excellent')).toBe('Excellent — no visible marks at arm’s length');
     // A grade nobody set says nothing at all rather than guessing at one.
     expect(plainCondition('B2')).toBeUndefined();
     expect(deviceFacts(device({ condition: undefined }), { warrantyDays: 90, options: opts() }).condition)
