@@ -29,7 +29,37 @@ export const AGING_INVENTORY_DAYS = 30;
 export const PENDING_REPAIR_STALE_DAYS = 14;
 
 export type AlertKind = 'low_stock' | 'repair_overdue' | 'repair_awaiting_pickup' | 'aging_inventory'
-  | 'repair_flag_stale' | 'repair_flag_orphaned';
+  | 'repair_flag_stale' | 'repair_flag_orphaned' | 'unfulfillable_shopify_order';
+
+/**
+ * A WEBSITE ORDER WITH NOTHING ON THE SHELF TO FILL IT.
+ *
+ * THE ONE STORED ALERT IN THIS FILE, and it has to be. Everything else here
+ * is DERIVED — recomputed from inventory and repairs on every render, which
+ * is why it needs no collection and can never go stale. This one cannot be:
+ * the fact it reports is that a unit was NOT found, and a unit that is not
+ * there leaves nothing behind to derive the alert from. The record of the
+ * race is the only evidence it happened.
+ *
+ * Written by functions/src/shopifyOrders.ts when a paid-for line has no
+ * eligible handset left — somebody sold the last one at the counter in the
+ * same minute. The owner refunds or substitutes; nothing automatic can
+ * decide which.
+ *
+ * `resolvedAt` is set when the order is cancelled, or by the owner clearing
+ * it. A resolved alert stays as history rather than being deleted.
+ */
+export interface ShopifyOrderAlert {
+  id: string;
+  orderId: string;
+  orderName: string;      // "#1042"
+  description: string;    // the line's title, as Shopify stated it
+  sku?: string;
+  shortBy: number;        // how many could not be filled
+  quantity: number;       // how many were ordered
+  createdAt: number;
+  resolvedAt?: number;
+}
 
 export interface Alert {
   id: string;           // stable, dedupable (e.g. "low_stock:<itemId>")
@@ -148,6 +178,11 @@ export const pendingRepairIssues = (
 export interface AlertsInput {
   inventory: InventoryItem[];
   repairs: Repair[];
+  /**
+   * Unfulfillable website orders, as stored. Optional and defaulted, so
+   * every existing caller and test reads exactly as it did.
+   */
+  shopifyOrderAlerts?: ShopifyOrderAlert[];
   now: number;
   readyStaleDays?: number;
   agingDays?: number;
@@ -160,8 +195,22 @@ export interface AlertsInput {
  * devices stuck flagged in-repair (a long-open or a vanished ticket).
  * Warnings first, then info.
  */
-export const buildAlerts = ({ inventory, repairs, now, readyStaleDays = READY_PICKUP_STALE_DAYS, agingDays = AGING_INVENTORY_DAYS, pendingRepairStaleDays = PENDING_REPAIR_STALE_DAYS }: AlertsInput): Alert[] => {
+export const buildAlerts = ({ inventory, repairs, shopifyOrderAlerts = [], now, readyStaleDays = READY_PICKUP_STALE_DAYS, agingDays = AGING_INVENTORY_DAYS, pendingRepairStaleDays = PENDING_REPAIR_STALE_DAYS }: AlertsInput): Alert[] => {
   const alerts: Alert[] = [];
+
+  // FIRST, and a warning: this is the only alert in the list where money has
+  // already changed hands and a customer is waiting. It links to Inventory
+  // because that is where the owner looks for a substitute unit.
+  for (const a of shopifyOrderAlerts) {
+    if (a.resolvedAt) continue;
+    alerts.push({
+      id: `unfulfillable_shopify_order:${a.id}`,
+      kind: 'unfulfillable_shopify_order',
+      severity: 'warning',
+      view: 'grid',
+      text: `Online order ${a.orderName} can't be filled — ${a.shortBy} × ${a.description || 'item'} not in stock. Refund or substitute.`,
+    });
+  }
 
   for (const i of inventory) {
     if (isLowStockAccessory(i)) {

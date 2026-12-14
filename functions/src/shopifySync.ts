@@ -16,19 +16,23 @@ import {
  * Marketplace stays live on the website until somebody remembers to take it
  * down — so it can sell twice.
  *
- * READ THIS BEFORE PUBLISHING ANYTHING. This PR is the listing half only.
- * Nothing comes BACK from Shopify yet: if a customer buys on the website,
- * the dashboard does not know, and the next inventory write recomputes an
- * absolute count that puts the sold unit back on sale. That is an oversell.
- * Two things keep it theoretical until the order-import change lands:
+ * READ THIS BEFORE PUBLISHING ANYTHING. This file is the listing half. On
+ * its own it is ONE-WAY: if a customer buys on the website, the dashboard
+ * does not know, and the next inventory write recomputes an absolute count
+ * that puts the sold unit back on sale. That is an oversell. Two things keep
+ * it theoretical:
  *
  *   • products are CREATED AS DRAFT, so nothing is buyable until the owner
  *     deliberately publishes it;
  *   • SHOPIFY_SYNC defaults to "off".
  *
- * The follow-up adds an `orders/create` webhook that assigns a specific IMEI
- * to the order and marks that unit reserved. Until then, treat a published
- * product as a decision to accept the risk.
+ * THE OTHER HALF IS shopifyOrders.ts, and it is what makes publishing safe:
+ * an `orders/create` webhook reserves a SPECIFIC handset, `isShowroomEligible`
+ * already excludes a reserved unit, and so the very next recount here tells
+ * Shopify there is one fewer. It has to be REGISTERED (Settings →
+ * Integrations) before any of that happens — a deployed function nobody told
+ * Shopify about receives nothing. Until it is, treat a published product as a
+ * decision to accept the risk.
  *
  * The decisions — grouping, pricing, what may leave the building — are in
  * shopifyPolicy.ts and tested there. This file is the part that cannot be:
@@ -130,7 +134,7 @@ async function accessToken(): Promise<string> {
  * back that way too, which is why the retry reads the bucket rather than a
  * Retry-After header.
  */
-async function callShopify(query: string, variables: Record<string, unknown>): Promise<ShopifyResponse> {
+export async function callShopify(query: string, variables: Record<string, unknown>): Promise<ShopifyResponse> {
   const domain = SHOPIFY_STORE_DOMAIN.value().trim();
   if (!domain) throw new Error("SHOPIFY_STORE_DOMAIN is not set.");
   const token = await accessToken();
@@ -237,7 +241,7 @@ async function upsertProduct(
   graphql: GraphqlFn,
   payload: ShopifyProductPayload,
   locationId: string,
-): Promise<void> {
+): Promise<{ sku: string; variantId: string }[]> {
   const existing = await readProduct(graphql, payload.handle);
 
   const input: Record<string, unknown> = {
@@ -275,6 +279,7 @@ async function upsertProduct(
   // read before the write, which a concurrent sync could have replaced.
   const variants = ((result.product?.variants?.nodes ?? []) as Record<string, any>[]).map(v => ({
     sku: String(v.sku ?? ""),
+    variantId: String(v.id ?? ""),
     inventoryItemId: String(v.inventoryItem?.id ?? ""),
   }));
   const bySku = new Map(variants.map(v => [v.sku, v.inventoryItemId]));
@@ -282,7 +287,7 @@ async function upsertProduct(
   const rows = payload.variants
     .map(v => ({ inventoryItemId: bySku.get(v.sku) || "", quantity: v.onHand }))
     .filter(r => r.inventoryItemId);
-  if (!rows.length) return;
+  if (!rows.length) return variants.map(v => ({ sku: v.sku, variantId: v.variantId }));
 
   const inventoryBody = await graphql(INVENTORY_SET, {
     input: {
@@ -297,6 +302,7 @@ async function upsertProduct(
   if (invErrs.length) {
     throw new Error(`inventorySetQuantities refused: ${invErrs.map(e => e.message).join("; ")}`);
   }
+  return variants.map(v => ({ sku: v.sku, variantId: v.variantId }));
 }
 
 /**
@@ -413,13 +419,29 @@ export async function syncProductKey(
   const prior = (await stateRef.get()).data() as Record<string, unknown> | undefined;
   if (shouldSkipSync(prior, hash, now)) return "skipped";
 
-  await upsertProduct(graphql, payload, locationId);
+  const variants = await upsertProduct(graphql, payload, locationId);
+
+  // WHICH VARIANT IS WHICH GROUP — the half of this that order import needs.
+  //
+  // An `orders/create` webhook names a Shopify variant id and nothing else
+  // useful: no brand, no model, no storage. Without a reverse lookup there
+  // is no way to say which shelf group was sold, so the sold unit is never
+  // identified and the oversell stays open. Written here because this is the
+  // only moment the two ids are in the same place.
+  const bySku = new Map(variants.filter(v => v.sku && v.variantId).map(v => [v.sku, v.variantId]));
+  await recordVariants(store, ws, key, payload, bySku, now);
+
   await stateRef.set(
     {
       handle: payload.handle,
       hash,
       syncedAt: now,
       quantity: payload.variants.reduce((n, v) => n + v.onHand, 0),
+      // The variant ids keyed by GROUP KEY as well, so the product document
+      // alone answers "what did we push" without a second query.
+      variantIds: Object.fromEntries(
+        payload.variants.map(v => [variantFieldKey(v.groupKey), bySku.get(v.sku) || ""]),
+      ),
       error: null,
     },
     { merge: true },
@@ -429,6 +451,64 @@ export async function syncProductKey(
   // double-sell warning names Shopify before somebody rings one up.
   await markListed(store, ws, members);
   return "synced";
+}
+
+/**
+ * A group key, safe to use as a MAP KEY inside a document.
+ *
+ * `{ merge: true }` on a nested map treats a dot in a key as a path
+ * separator, so a model written "Galaxy S10 5.0" would silently become two
+ * nested levels. Percent-encoding sidesteps it, and it is the same encoding
+ * the `shopifySync/{key}` document id already uses.
+ */
+const variantFieldKey = (groupKey: string): string => encodeURIComponent(groupKey);
+
+/** "gid://shopify/ProductVariant/4455" → "4455", which is what a webhook sends. */
+export const variantNumericId = (gid: string): string => (/(\d+)\s*$/.exec(gid || "")?.[1] ?? "");
+
+/**
+ * THE REVERSE LOOKUP: Shopify variant id → the shelf group it stands for.
+ *
+ * One document per variant, keyed by the NUMERIC id, because that is the
+ * form an order webhook carries (`line_items[].variant_id`) and a lookup by
+ * document id is one read with no index.
+ *
+ * `brandHint` rides along for the same reason it does in the trigger above:
+ * the group key holds the normalized brand, and a Firestore query needs the
+ * raw string that is actually stored on the units.
+ *
+ * The SKU is stored too. It is derived (`variantSku`) and therefore
+ * redundant — right up until somebody re-creates a product in Shopify by
+ * hand and the variant ids all change, at which point the SKU is the only
+ * thread left between an order line and a shelf group.
+ */
+async function recordVariants(
+  store: Db,
+  ws: string,
+  productKey: string,
+  payload: ShopifyProductPayload,
+  bySku: Map<string, string>,
+  now: number,
+): Promise<void> {
+  const batch = store.batch();
+  let writes = 0;
+  for (const v of payload.variants) {
+    const id = variantNumericId(bySku.get(v.sku) || "");
+    if (!id) continue;
+    batch.set(store.doc(`user_data/${ws}/shopifyVariants/${id}`), {
+      variantId: id,
+      groupKey: v.groupKey,
+      productKey,
+      handle: payload.handle,
+      sku: v.sku,
+      // The RAW brand as the units spell it (`payload.vendor` is
+      // `item.brand` untouched), not the normalized one in the key.
+      brandHint: payload.vendor,
+      updatedAt: now,
+    }, { merge: true });
+    writes++;
+  }
+  if (writes) await batch.commit();
 }
 
 /**

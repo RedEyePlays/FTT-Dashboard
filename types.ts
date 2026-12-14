@@ -161,6 +161,18 @@ export interface InventoryItem {
   category?: string; // e.g. 'device', 'accessory', 'other'
   transactionId?: string; // groups line items sold in one cart transaction
 
+  // --- Shopify order allocation (functions/src/shopifyOrders.ts) ---
+  // Set when a website order claims THIS physical handset. The unit goes
+  // `reserved` at orders/create and `sold` at orders/paid; both fields are
+  // cleared again if the order is cancelled.
+  //
+  // Two fields rather than one because they answer different questions: the
+  // id is what the webhook matches on (stable, never shown), and the name is
+  // what staff and the customer both say out loud ("#1042") — which is what
+  // the Inventory chip shows so somebody can find the right box to ship.
+  shopifyOrderId?: string;
+  shopifyOrderName?: string;
+
   // Customer Details (POS)
   customerName?: string;
   customerPhone?: string;

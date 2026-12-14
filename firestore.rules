@@ -423,6 +423,32 @@ service cloud.firestore {
         allow update, delete: if false;
       }
 
+      // ---- Shopify order import (functions/src/shopifyOrders.ts) ----
+      //
+      // THREE COLLECTIONS, AND ONLY ONE OF THEM IS READABLE AT ALL.
+      //
+      // `shopifyOrderAlerts` — a website order with nothing left on the
+      // shelf to fill it. EVERY active member reads it, because the person
+      // who can actually substitute a unit is whoever is standing in the
+      // shop, and the alert is useless if only the owner sees it. The only
+      // client write is marking one resolved, which is why update is open to
+      // staff but create and delete are not: the alert itself is a statement
+      // of fact made by the webhook, and nobody at a till gets to invent one
+      // or make one disappear.
+      match /shopifyOrderAlerts/{id} {
+        allow read: if activeMemberOf(ws);
+        allow update: if isStaffOf(ws);
+        allow create, delete: if false;
+      }
+      // `shopifyVariants` and `shopifyWebhooks` are written ONLY by the
+      // Admin SDK, which bypasses these rules, and no client has any reason
+      // to read either: one is Shopify's own ids, the other is a delivery
+      // ledger that exists to stop double processing. Spelled out rather
+      // than left to deny-by-default so the next person reading this file
+      // can see the decision was made.
+      match /shopifyVariants/{id} { allow read, write: if false; }
+      match /shopifyWebhooks/{id} { allow read, write: if false; }
+
       // Repairs: staff may create/update freely; technicians may update only the
       // whitelisted work fields (never create or delete). Owner-only delete.
       match /repairs/{id} {

@@ -372,3 +372,54 @@ test("a userErrors response is a failure, not a silent success", async () => {
   // And nothing was recorded as synced, so the next write retries.
   assert.equal(db.writes.some(w => w.path === STATE), false);
 });
+
+/* ===================================================================== *
+ * THE REVERSE LOOKUP — what order import needs from this
+ * ===================================================================== */
+
+test("a sync records which Shopify variant each shelf group became", async () => {
+  // WITHOUT THIS, order import cannot work at all. An orders/create webhook
+  // names a variant id and nothing else useful — no brand, no model, no
+  // storage — so there is no way to say which group was sold, the unit is
+  // never identified, and the oversell stays open.
+  db.seed("user_data/ws1/inventory/a", phone());
+  const shop = fakeShopify();
+  await syncProductKey("ws1", KEY, shop.graphql, LOCATION, { brandHint: "Apple", db: store() });
+
+  const lookup = db.writes.find(w => w.path.includes("/shopifyVariants/"));
+  assert.ok(lookup, "no variant lookup document was written");
+  // Keyed by the NUMERIC id, because that is the form a webhook carries.
+  assert.match(lookup!.path, /\/shopifyVariants\/\d+$/);
+  // KEY here is the PRODUCT key (brand|model); the lookup is per VARIANT,
+  // so it carries the full group key — which is the point of it.
+  assert.equal(lookup!.data.productKey, KEY);
+  assert.equal(lookup!.data.groupKey, "apple|iphone 13|128gb|midnight|good");
+  assert.equal(lookup!.data.sku, "FTT-APPLE-IPHONE-13-128GB-MIDNIGHT-GOOD");
+  // The RAW brand, not the normalized one — a Firestore query needs the
+  // string actually stored on the units.
+  assert.equal(lookup!.data.brandHint, "Apple");
+});
+
+test("the product document carries the variant ids too, keyed by group", async () => {
+  db.seed("user_data/ws1/inventory/a", phone());
+  const shop = fakeShopify();
+  await syncProductKey("ws1", KEY, shop.graphql, LOCATION, { brandHint: "Apple", db: store() });
+
+  const state = db.writes.find(w => w.path === STATE)!;
+  const ids = state.data.variantIds as Record<string, string>;
+  // Percent-encoded, so a model with a dot in it ("Galaxy S10 5.0") cannot
+  // become two nested map levels under { merge: true }.
+  const key = Object.keys(ids)[0];
+  assert.equal(decodeURIComponent(key), "apple|iphone 13|128gb|midnight|good");
+  assert.match(ids[key], /^gid:\/\/shopify\/ProductVariant\/\d+$/);
+});
+
+test("zeroing a sold-out product writes no variant lookup", async () => {
+  // Nothing was pushed, so there is nothing to map. A lookup written here
+  // would point an order at a group with no stock in it.
+  db.seed(STATE, { handle: "ftt-apple-iphone-13", hash: "x", syncedAt: 1 });
+  const shop = fakeShopify({ existing: true });
+  const outcome = await syncProductKey("ws1", KEY, shop.graphql, LOCATION, { brandHint: "Apple", db: store() });
+  assert.equal(outcome, "zeroed");
+  assert.equal(db.writes.some(w => w.path.includes("/shopifyVariants/")), false);
+});
