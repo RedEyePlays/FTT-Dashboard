@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Bell, PackageX, Clock, PackageCheck, AlertTriangle, Hourglass, Wrench } from 'lucide-react';
+import { Bell, PackageX, Clock, PackageCheck, AlertTriangle, Hourglass, ShoppingCart, Wrench } from 'lucide-react';
 import { ActivityEntry, ViewState } from '../types';
 import { Alert, AlertKind } from '../domain/alerts';
 import { HeaderMenu } from './HeaderMenu';
@@ -21,6 +21,9 @@ const ALERT_ICON: Record<AlertKind, React.ReactNode> = {
   aging_inventory: <Hourglass className="w-4 h-4" />,
   repair_flag_stale: <Wrench className="w-4 h-4" />,
   repair_flag_orphaned: <Wrench className="w-4 h-4" />,
+  // A CART, not a warning triangle: the fact is "somebody bought this
+  // online", and the severity is already carried by the row's colour.
+  unfulfillable_shopify_order: <ShoppingCart className="w-4 h-4" />,
 };
 
 interface Props {

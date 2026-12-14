@@ -29,3 +29,33 @@ export const shopifySyncAll = async (): Promise<ShopifySyncAllResult> => {
   const res = await call({});
   return res.data;
 };
+
+/**
+ * "Register the Shopify webhooks" — tell Shopify where to post orders.
+ *
+ * ONE PRESS, not a config file and not a CLI. Shopify offers two ways to
+ * subscribe (an app's TOML, deployed by the Shopify CLI, or the
+ * `webhookSubscriptionCreate` mutation); the first is for an app distributed
+ * to many shops and needs a toolchain this deploy does not have, so the
+ * server takes the second — see functions/src/shopifyOrders.ts.
+ *
+ * Idempotent server-side: pressing it twice does not double-deliver.
+ */
+export interface ShopifyRegisterResult {
+  /** Topics newly subscribed on this press. */
+  registered: string[];
+  /** Topics that already pointed at this endpoint and were left alone. */
+  skipped: string[];
+  /** Where Shopify will post. Shown so the owner can check it is the live one. */
+  callbackUrl: string;
+  store: string;
+  sync: string;
+}
+
+const callRegister = httpsCallable<unknown, ShopifyRegisterResult>(functions, 'shopifyRegisterWebhooks');
+
+export const shopifyRegisterWebhooks = async (): Promise<ShopifyRegisterResult> => {
+  assertOnline();
+  const res = await callRegister({});
+  return res.data;
+};

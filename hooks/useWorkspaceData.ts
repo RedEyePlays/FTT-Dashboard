@@ -11,6 +11,7 @@ import { AppSettings, mergeSettings } from '../domain/settings';
 import { auth, db } from '../services/firebase';
 import { onAuthChange } from '../services/auth';
 import { withResolvedBuyerId } from '../domain/dropoffs';
+import { ShopifyOrderAlert } from '../domain/alerts';
 import {
   DbError, dbErrorFor, deferredCollectionsFor, failureAction, isCoreCollection,
 } from '../domain/subscriptionAccess';
@@ -70,6 +71,11 @@ export function useWorkspaceData() {
   // workspace, and empty until somebody sends something.
   const [transfers, setTransfers] = useState<InventoryTransfer[]>([]);
   const [offers, setOffers] = useState<Offer[]>([]);
+  // Website orders that arrived with nothing on the shelf to fill them
+  // (functions/src/shopifyOrders.ts). Empty in every workspace that has not
+  // turned the Shopify integration on, which is all of them until somebody
+  // does.
+  const [shopifyOrderAlerts, setShopifyOrderAlerts] = useState<ShopifyOrderAlert[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [salesTransactions, setSalesTransactions] = useState<SalesTransaction[]>([]);
   const [repairs, setRepairs] = useState<Repair[]>([]);
@@ -300,6 +306,15 @@ export function useWorkspaceData() {
       // have not been deployed yet must not have its till and inventory
       // blanked over a collection that is empty until somebody quotes a buyer.
       subscribeCollection<Offer>(wsId, 'offers', setOffers, onErrFor('offers')),
+      // UNFULFILLABLE WEBSITE ORDERS (domain/alerts.ts). Core rather than
+      // deferred because it is an alert — the whole point is that somebody
+      // standing in the shop sees it within the minute, not that the owner
+      // finds it next time they open Settings. OPTIONAL (onErrFor) for the
+      // same reason as locations, transfers and offers: a workspace whose
+      // rules have not been deployed yet must not have its till and
+      // inventory blanked over a collection that is empty unless a sale
+      // raced a website order.
+      subscribeCollection<ShopifyOrderAlert>(wsId, 'shopifyOrderAlerts', setShopifyOrderAlerts, onErrFor('shopifyOrderAlerts')),
       subscribeCollection<ActivityEntry>(wsId, 'activityLog', rows => setActivityLog(rows.sort((a, b) => b.ts - a.ts)), onErrFor('activityLog'), { orderByField: 'ts', limitTo: ACTIVITY_LIMIT }),
       subscribeMeta(wsId, m => { setNotes(m.notes || []); setTasks(m.tasks || []); setSkuCounters(m.skuCounters || {}); setLastBackup(m.lastBackup); setSettings(mergeSettings(m.settings)); }, onErrFor('meta')),
     ];
@@ -433,7 +448,7 @@ export function useWorkspaceData() {
     // collections
     devices, accessories, data, notes, setNotes, tasks, setTasks,
     deviceBuyers, dropOffs, settlements, settlementsLoaded, customers, salesTransactions,
-    repairs, repairBatches, pcBuilds, locations, transfers, offers, timeEntries, payPeriods, payPeriodApprovals, staffBonuses, kioskStaff, cashReconciliations, staffNotes,
+    repairs, repairBatches, pcBuilds, locations, transfers, offers, shopifyOrderAlerts, timeEntries, payPeriods, payPeriodApprovals, staffBonuses, kioskStaff, cashReconciliations, staffNotes,
     expenses, recurringExpenses, receipts,
     skuCounters, setSkuCounters, activityLog, lastBackup, settings,
     // connection status

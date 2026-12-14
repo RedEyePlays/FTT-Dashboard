@@ -8,11 +8,15 @@ import { ShopifyPanel } from './ShopifyPanel';
 /**
  * THE PANEL, AND THE SENTENCE THAT MATTERS MORE THAN THE BUTTON.
  *
- * This sync is one-way: an order placed on Shopify never reaches the app, so
- * the next inventory write puts the sold unit back on sale. Nothing in the
- * code can prevent that — only the owner not publishing the drafts can. So
- * the warning saying so is a feature of this screen, and it is tested like
- * one.
+ * The sync pushes stock out; the order webhook brings sales back. Until the
+ * webhook is REGISTERED only half of that is true, and the half that is
+ * missing is the dangerous one: a website sale never reaches the app, so the
+ * next inventory write puts the sold unit back on sale. Nothing in the code
+ * can prevent that — only the owner not publishing the drafts can.
+ *
+ * So the banner is a feature of this screen and is tested like one, in both
+ * of its states: the warning when orders cannot come back, and the green
+ * "you may publish" when they can.
  */
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -35,6 +39,9 @@ const click = (el: Element | undefined) => {
   act(() => { el.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
 };
 const settle = () => act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+const noop = async () => ({ products: 0, synced: 0, failed: 0 });
+const noHooks = async () => ({ registered: [], skipped: [], callbackUrl: '', store: '', sync: 'off' });
 
 describe('the oversell warning', () => {
   it('SAYS DO NOT PUBLISH, and says why', () => {
@@ -135,6 +142,83 @@ describe('the status it shows', () => {
       />,
     );
     expect(v.text()).not.toContain('Last error');
+    v.unmount();
+  });
+});
+
+describe('order import', () => {
+  it('turns the banner GREEN once the webhooks are registered', () => {
+    // The owner has done the work; telling them not to publish would now be
+    // false, and a warning that is false is a warning nobody reads.
+    const v = mount(<ShopifyPanel meta={{ webhooksRegisteredAt: Date.parse('2026-12-14T10:00:00Z') }}
+      onSyncAll={noop} onRegisterWebhooks={noHooks} />);
+    expect(v.text()).not.toContain('Don’t publish these products yet');
+    expect(v.text()).toContain('Order import is on, so you can publish');
+    expect(v.text()).toContain('reserves a specific handset');
+    v.unmount();
+  });
+
+  it('and the warning is still there until they are', () => {
+    const v = mount(<ShopifyPanel onSyncAll={noop} onRegisterWebhooks={noHooks} />);
+    expect(v.text()).toContain('Don’t publish these products yet');
+    expect(v.text()).toContain('Register the webhooks first');
+    v.unmount();
+  });
+
+  it('registers the subscriptions and says which', async () => {
+    const onRegisterWebhooks = vi.fn().mockResolvedValue({
+      registered: ['orders/create', 'orders/paid'], skipped: ['orders/cancelled'],
+      callbackUrl: 'https://example.cloudfunctions.net/shopifyOrdersWebhook',
+      store: 'flipthattech.myshopify.com', sync: 'on',
+    });
+    const v = mount(<ShopifyPanel onSyncAll={noop} onRegisterWebhooks={onRegisterWebhooks} />);
+    click(v.button('Register order webhooks'));
+    await settle();
+    expect(onRegisterWebhooks).toHaveBeenCalledTimes(1);
+    expect(v.text()).toContain('orders/create, orders/paid');
+    expect(v.text()).toContain('Left alone: orders/cancelled');
+    // The URL is shown so the owner can check it is the live one — a webhook
+    // registered against the wrong URL fails silently.
+    expect(v.text()).toContain('https://example.cloudfunctions.net/shopifyOrdersWebhook');
+    v.unmount();
+  });
+
+  it('a successful registration flips the banner without waiting for Firestore', async () => {
+    const v = mount(<ShopifyPanel onSyncAll={noop}
+      onRegisterWebhooks={async () => ({ registered: ['orders/create'], skipped: [], callbackUrl: 'https://x/y', store: '', sync: 'on' })} />);
+    expect(v.text()).toContain('Don’t publish these products yet');
+    click(v.button('Register order webhooks'));
+    await settle();
+    expect(v.text()).toContain('Order import is on');
+    v.unmount();
+  });
+
+  it('SHOWS THE SERVER’S OWN WORDS when registration refuses', async () => {
+    const v = mount(<ShopifyPanel onSyncAll={noop}
+      onRegisterWebhooks={async () => { throw new Error('SHOPIFY_WEBHOOK_URL is not set.'); }} />);
+    click(v.button('Register order webhooks'));
+    await settle();
+    expect(v.text()).toContain('SHOPIFY_WEBHOOK_URL is not set.');
+    // A failed registration must NOT claim orders are coming back.
+    expect(v.text()).toContain('Don’t publish these products yet');
+    v.unmount();
+  });
+
+  it('surfaces a failed delivery, which has nowhere else to go either', () => {
+    const v = mount(<ShopifyPanel onSyncAll={noop} onRegisterWebhooks={noHooks}
+      meta={{ lastOrderError: 'Firestore unavailable', lastOrderErrorAt: Date.parse('2026-12-14T11:00:00Z') }} />);
+    expect(v.text()).toContain('Last order error');
+    expect(v.text()).toContain('Firestore unavailable');
+    v.unmount();
+  });
+
+  it('owns up to the processing fee being 0', () => {
+    // Zero is wrong — a Shopify Payments sale is not free to take — but it is
+    // wrong in a way the owner can see and correct, rather than an invented
+    // percentage that looks like a measurement.
+    const v = mount(<ShopifyPanel onSyncAll={noop} onRegisterWebhooks={noHooks} />);
+    expect(v.text()).toMatch(/processing fee .* \$0/);
+    expect(v.text()).toContain('reads slightly high');
     v.unmount();
   });
 });

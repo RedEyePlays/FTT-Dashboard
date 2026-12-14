@@ -189,7 +189,7 @@ const App: React.FC = () => {
     data, notes, setNotes, tasks, setTasks,
     deviceBuyers, dropOffs, settlements, settlementsLoaded, salesTransactions, customers, repairs, repairBatches, pcBuilds,
     timeEntries, payPeriods, payPeriodApprovals, staffBonuses, kioskStaff, cashReconciliations, staffNotes, expenses, recurringExpenses,
-    skuCounters, setSkuCounters, activityLog, lastBackup, settings, receipts, locations, transfers, offers,
+    skuCounters, setSkuCounters, activityLog, lastBackup, settings, receipts, locations, transfers, offers, shopifyOrderAlerts,
     dbLoading, dbError, reconnect, refusedCollections, enableExtendedData, enableCashData,
     deviceBuyersRef, dropOffsRef, settlementsRef, customersRef, salesTransactionsRef,
     repairsRef, repairBatchesRef, skuRef, dataRef,
@@ -729,7 +729,7 @@ const App: React.FC = () => {
 
   // Standing, actionable alerts for the notifications menu (low stock, overdue /
   // unclaimed repairs). Derived from live data already in memory.
-  const alerts = useMemo(() => buildAlerts({ inventory: data, repairs, now: Date.now(), agingDays: settings.operations.agingInventoryDays }), [data, repairs, settings.operations.agingInventoryDays]);
+  const alerts = useMemo(() => buildAlerts({ inventory: data, repairs, shopifyOrderAlerts, now: Date.now(), agingDays: settings.operations.agingInventoryDays }), [data, repairs, shopifyOrderAlerts, settings.operations.agingInventoryDays]);
 
   /**
    * THE PAID-BREAK POLICY, DERIVED ONCE.

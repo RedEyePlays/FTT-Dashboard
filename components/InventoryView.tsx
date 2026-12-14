@@ -263,6 +263,24 @@ const repairSkuTitle = (r: Repair): string => `In repair — ${r.repairNumber} �
 const LISTED_CELL = 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300';
 
 // Short labels for the compact in-table status pill (values are unchanged).
+/**
+ * A UNIT A WEBSITE ORDER HAS CLAIMED.
+ *
+ * GREEN, and deliberately not the blue of "listed elsewhere" or the orange
+ * of "in repair": those two say where a device COULD go, and this one says
+ * where it IS going. Somebody has paid, and the only useful thing the shelf
+ * can tell staff is which box to pull and what number to write on it.
+ *
+ * The order name is shown rather than hidden in a tooltip — unlike the
+ * listed-elsewhere icon, which names a site nobody has to type. "#1042" is
+ * the thing a packer copies onto the label, so it has to be readable without
+ * hovering, which also makes it readable on a phone where there is no hover
+ * at all.
+ */
+const SHOPIFY_ORDER_CELL = 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300';
+export const shopifyOrderChipLabel = (i: Pick<InventoryItem, 'shopifyOrderName'>): string =>
+  `Online order ${i.shopifyOrderName}`;
+
 const STATUS_SHORT: Record<DeviceStatus, string> = {
   pending_purchase: 'Purchase',
   pending_repair: 'Repair',
@@ -2609,7 +2627,11 @@ const SheetRow: React.FC<RowProps> = ({
             // gives up the width, exactly as the SKU truncates for the
             // wrench icon. Unlisted devices render the bare input, byte
             // for byte what they rendered before.
-            (i.listedPlatforms?.length || 0) > 0 ? (
+            // The Shopify order chip rides on the SAME cell and for the same
+            // reason the listed-elsewhere icon does: the Status column is
+            // HIDDEN BY DEFAULT (see DEVICE_COLS), so a flag that lived there
+            // would be invisible to the person packing the box.
+            (i.listedPlatforms?.length || 0) > 0 || i.shopifyOrderName ? (
               <div className="flex items-center gap-1 pr-1">
                 <TextCell value={(i.item as any) ?? ''} title={computed}
                   placeholder={computed === '—' ? 'Item name' : computed}
@@ -2620,11 +2642,24 @@ const SheetRow: React.FC<RowProps> = ({
                     what the owner asked for: the flag should
                     take almost no width in the column, and
                     say "Best Buy" when you point at it. */}
-                <span title={listedElsewhereTitle(i.listedPlatforms)}
-                  aria-label={listedElsewhereTitle(i.listedPlatforms)}
-                  className={`shrink-0 inline-flex items-center p-0.5 rounded ${LISTED_CELL}`}>
-                  <Tag className="w-3 h-3 shrink-0" />
-                </span>
+                {(i.listedPlatforms?.length || 0) > 0 && (
+                  <span title={listedElsewhereTitle(i.listedPlatforms)}
+                    aria-label={listedElsewhereTitle(i.listedPlatforms)}
+                    className={`shrink-0 inline-flex items-center p-0.5 rounded ${LISTED_CELL}`}>
+                    <Tag className="w-3 h-3 shrink-0" />
+                  </span>
+                )}
+                {/* THE ORDER NUMBER IN WORDS, unlike the icon beside it. The
+                    listed-elsewhere flag names a site nobody has to type;
+                    "#1042" is what a packer writes on the label, so it is
+                    readable without hovering — which also makes it readable
+                    on a phone, where there is no hover at all. */}
+                {i.shopifyOrderName && (
+                  <span title={shopifyOrderChipLabel(i)} aria-label={shopifyOrderChipLabel(i)}
+                    className={`shrink-0 max-w-[12ch] truncate rounded px-1.5 py-0.5 text-[11px] font-semibold leading-tight ${SHOPIFY_ORDER_CELL}`}>
+                    {i.shopifyOrderName}
+                  </span>
+                )}
               </div>
             ) : (
               <TextCell value={(i.item as any) ?? ''} title={computed}
@@ -3041,6 +3076,15 @@ const InvCard: React.FC<{
                 aria-label={listedElsewhereTitle(i.listedPlatforms)}
                 className={`shrink-0 inline-flex items-center p-0.5 rounded ${LISTED_CELL}`}>
                 <Tag className="w-3 h-3 shrink-0" />
+              </span>
+            )}
+            {/* The website order that claimed this handset. On a phone there
+                is no hover, so the order number is the chip's text — it is
+                what a packer writes on the box. */}
+            {isDevice && i.shopifyOrderName && (
+              <span aria-label={shopifyOrderChipLabel(i)}
+                className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${SHOPIFY_ORDER_CELL}`}>
+                {shopifyOrderChipLabel(i)}
               </span>
             )}
             {/* Devices no longer show a status badge here (status removed from the

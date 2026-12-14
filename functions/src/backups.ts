@@ -30,6 +30,12 @@ const COLLECTIONS = [
   // "Download Backup" / "Export JSON" path loops the client constant directly
   // and includes it immediately.
   "offers",
+  // Unfulfillable website orders (domain/alerts.ts). Added here at the same
+  // time as in services/firestoreDb.ts, per the warning above. It is the one
+  // alert in the app that is STORED rather than derived, so a backup that
+  // skipped it would lose the only record that a sale and a website order
+  // raced — which is exactly the thing somebody goes looking for afterwards.
+  "shopifyOrderAlerts",
 ] as const;
 
 const HOUR_MS = 3_600_000;
