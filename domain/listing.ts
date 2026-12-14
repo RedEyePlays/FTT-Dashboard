@@ -12,6 +12,10 @@ export const LISTING_PLATFORMS: { value: ListingPlatform; label: string }[] = [
   { value: 'kijiji', label: 'Kijiji' },
   { value: 'facebook', label: 'Facebook Marketplace' },
   { value: 'ebay', label: 'eBay' },
+  // The shop's own Shopify store. Listed here so it reads like any other
+  // marketplace in the warning text, though nobody ticks this one by hand —
+  // functions/src/shopifySync.ts sets and clears it.
+  { value: 'shopify', label: 'Shopify' },
   { value: 'other', label: 'Other' },
 ];
 

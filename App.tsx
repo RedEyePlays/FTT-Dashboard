@@ -170,6 +170,8 @@ import { useReceiptCapture } from './hooks/useReceiptCapture';
 import { useConnectionStatus } from './hooks/useConnectionStatus';
 import { deleteReceiptObjects, receiptUrl } from './services/receiptUpload';
 import { LocationsPanel } from './components/LocationsPanel';
+import { ShopifyPanel } from './components/ShopifyPanel';
+import { useShopifyMeta } from './hooks/useShopifyMeta';
 
 // Suspense fallback for lazily-loaded views — reuses LoadingScreen's spinner
 // style, but sized to sit inside the content area rather than full-screen.
@@ -566,6 +568,12 @@ const App: React.FC = () => {
    */
   const { scope: reportScope, choices: scopeChoices, setScope: setReportScope } =
     useReportScope(appUser, locations);
+  /**
+   * The Shopify sync's own status — last run, last error (Settings →
+   * Integrations). OWNER ONLY, and the hook attaches no listener at all for
+   * anyone else rather than attaching one that gets refused.
+   */
+  const shopifyMeta = useShopifyMeta(workspaceId, appUser?.role === 'owner');
   // WHICH STORE THIS IPAD IS, for a kiosk device account (multi-store stage
   // 3). Resolved from the DEVICE'S OWN account record — never from the person
   // punching, and never from the store list, which a kiosk deliberately does
@@ -4606,6 +4614,13 @@ const App: React.FC = () => {
               canManage={allow('settings.manage')}
               role={appUser.role}
               workspaceId={workspaceId}
+              /* OWNER-ONLY, and a slot for the same reason the stores panel
+                 is one: it calls a Cloud Function and reads a document, and
+                 SettingsView stays free of both. SettingsView also leaves the
+                 section out of its nav when this is absent. */
+              integrationsSlot={appUser.role === 'owner'
+                ? <ShopifyPanel meta={shopifyMeta} />
+                : undefined}
               locationsSlot={
                 <LocationsPanel
                   locations={locations}

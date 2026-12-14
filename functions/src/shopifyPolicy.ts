@@ -1,0 +1,548 @@
+import { conditionWords, isShowroomEligible } from "./showroomPolicy";
+
+/**
+ * WHAT GOES TO SHOPIFY, AND IN WHAT SHAPE.
+ *
+ * Pure: no network, no firebase-admin, no Firestore. Every decision this
+ * integration makes lives here so it can be tested without a store and
+ * without a deploy — shopifySync.ts is the thin part that talks to Shopify.
+ *
+ * SHOPIFY IS PUBLIC, so the same rule as the showroom tablet applies and for
+ * the same reason: the payload is an ALLOW-LIST built field by field, never
+ * the stored item with private keys deleted. A deletion list is a list
+ * somebody forgets to add to; an allow-list fails closed when a new field
+ * appears on the record. `FORBIDDEN_ITEM_FIELDS` is asserted against the
+ * finished payload in the tests, which is the second lock on the same door.
+ *
+ * ONE UNIT IS NOT ONE LISTING. The owner's decision: same-model units are
+ * grouped, so "iPhone 13" is one Shopify product whose variants are
+ * Storage / Color / Condition and whose variant inventory is how many of
+ * that exact combination are on the shelf. A stable handle means the page
+ * and its SEO survive individual units selling.
+ */
+
+/* ---------------- Pinned API version ---------------- */
+
+/**
+ * ONE CONSTANT, and the only place a version string appears.
+ *
+ * Shopify versions the Admin API quarterly and removes a version a year
+ * after release, so an unpinned integration breaks on somebody else's
+ * schedule. 2026-10 is current as of this PR.
+ *
+ * It is also load-bearing rather than cosmetic: `inventorySetQuantities`
+ * changed in 2026-04 (see `inventoryQuantitiesInput` below), so moving this
+ * number is a code change, not a config change.
+ */
+export const SHOPIFY_API_VERSION = "2026-10";
+
+/* ---------------- What is syncable ---------------- */
+
+/**
+ * PHONES AND TABLETS ONLY.
+ *
+ * Laptops and desktop PCs are deliberately out of scope: their specs vary on
+ * axes Shopify's three option slots cannot hold (CPU, RAM, GPU, drive type
+ * AND capacity), so grouping them would either collapse genuinely different
+ * machines into one variant or produce a variant per unit — which is the
+ * ungrouped model the owner decided against. They need their own shape, in
+ * their own change.
+ */
+export const SYNCABLE_DEVICE_TYPES = ["Phone", "Tablet"] as const;
+
+/** The three Shopify option slots, in the order they are shown. */
+export const OPTION_NAMES = ["Storage", "Color", "Condition"] as const;
+
+const str = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
+const num = (v: unknown): number | undefined =>
+  typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v * 100) / 100 : undefined;
+
+/** Case- and whitespace-insensitive, so "iphone 13 " and "iPhone 13" are one group. */
+export const normalize = (v: unknown): string => str(v).toLowerCase().replace(/\s+/g, " ");
+
+/**
+ * Is this unit listed on Shopify right now?
+ *
+ * REUSES `isShowroomEligible` rather than restating it, so the kiosk in the
+ * shop and the website can never disagree about what is for sale. That
+ * function already answers: not an accessory, a status of ready-or-empty,
+ * not sold, and priced.
+ *
+ * TWO CONDITIONS ON TOP OF IT:
+ *
+ *   • the device type is one we can group (above);
+ *   • all three option values are filled in.
+ *
+ * The second is the same judgement `isShowroomEligible` already makes about
+ * price. Shopify needs a value in every option slot, and the choices are to
+ * invent one ("Standard", "Unspecified") or to leave the unit off until
+ * somebody fills it in. Inventing it would publish a claim about a phone
+ * that nobody at the shop made. So: a unit with no colour recorded is not
+ * listed, exactly as an unpriced one is not, and filling the field in puts
+ * it on the site at the next write.
+ */
+export function isSyncable(item: Record<string, unknown>): boolean {
+  if (!isShowroomEligible(item)) return false;
+  if (!(SYNCABLE_DEVICE_TYPES as readonly string[]).includes(str(item.deviceType))) return false;
+  if (!str(item.brand) || !str(item.model)) return false;
+  return !!str(item.storage) && !!str(item.color) && !!str(item.condition);
+}
+
+/* ---------------- Grouping ---------------- */
+
+/**
+ * The key that decides which Shopify VARIANT a unit is one of.
+ *
+ * brand|model|storage|color|condition, normalized. Two identical handsets on
+ * the shelf share a key and become a quantity of 2; a 128GB and a 256GB do
+ * not.
+ *
+ * Returns undefined for a unit that cannot be grouped, which is the same set
+ * `isSyncable` rejects — so a caller that forgets to check still cannot
+ * produce a half-formed key.
+ */
+export function groupKey(item: Record<string, unknown>): string | undefined {
+  const parts = [item.brand, item.model, item.storage, item.color, item.condition].map(normalize);
+  if (parts.some(p => !p)) return undefined;
+  if (!(SYNCABLE_DEVICE_TYPES as readonly string[]).includes(str(item.deviceType))) return undefined;
+  return parts.join("|");
+}
+
+/** brand|model — which PRODUCT a key belongs to. Variants share it. */
+export function productKey(item: Record<string, unknown>): string | undefined {
+  const brand = normalize(item.brand);
+  const model = normalize(item.model);
+  if (!brand || !model) return undefined;
+  if (!(SYNCABLE_DEVICE_TYPES as readonly string[]).includes(str(item.deviceType))) return undefined;
+  return `${brand}|${model}`;
+}
+
+/**
+ * THE HANDLE IS THE IDENTITY, and it must never move.
+ *
+ * `productSet` upserts on it, so a handle that changed with the data would
+ * create a second product rather than update the first — and the first would
+ * sit there, live, with a stale count. It is derived from brand and model
+ * only: the things that stop being true (price, condition, how many are
+ * left) are not in it.
+ *
+ * The `ftt-` prefix keeps these out of the way of anything the owner lists
+ * by hand on the same store.
+ */
+export function productHandle(item: Record<string, unknown>): string | undefined {
+  const key = productKey(item);
+  if (!key) return undefined;
+  const slug = key
+    .replace(/\|/g, " ")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return slug ? `ftt-${slug}` : undefined;
+}
+
+/** "iPhone 13" — the product title, in the shop's own words for the model. */
+export function productTitle(item: Record<string, unknown>): string {
+  return [str(item.brand), str(item.model)].filter(Boolean).join(" ");
+}
+
+/**
+ * EVERY GROUP KEY A WRITE COULD HAVE MOVED A UNIT BETWEEN.
+ *
+ * A model, colour or storage edit takes a unit OUT of one group and puts it
+ * INTO another, and both counts are now wrong. Syncing only the new one
+ * leaves the old group claiming a phone it no longer has — the oversell this
+ * whole integration exists to prevent, arrived at from the other direction.
+ *
+ * So both sides of the write are returned, de-duplicated, including the case
+ * where a unit became ineligible (after has no key) or newly eligible
+ * (before had none).
+ */
+export function keysToRecompute(
+  before: Record<string, unknown> | undefined,
+  after: Record<string, unknown> | undefined,
+): string[] {
+  const keys = new Set<string>();
+  for (const item of [before, after]) {
+    if (!item) continue;
+    const key = groupKey(item);
+    if (key) keys.add(key);
+  }
+  return [...keys];
+}
+
+/** The product keys those group keys belong to — what actually gets upserted. */
+export function productKeysToRecompute(
+  before: Record<string, unknown> | undefined,
+  after: Record<string, unknown> | undefined,
+): string[] {
+  const keys = new Set<string>();
+  for (const item of [before, after]) {
+    if (!item) continue;
+    const key = productKey(item);
+    if (key) keys.add(key);
+  }
+  return [...keys];
+}
+
+/* ---------------- What a variant says ---------------- */
+
+/**
+ * THE HIGHEST PRICE IN THE GROUP, not the lowest and not an average.
+ *
+ * Two identical phones can carry different target prices — one was tagged
+ * when stock was short, one in a quieter week. Taking the lower would drag
+ * the better unit's price down and sell it for less than the shop meant to;
+ * taking the higher means the worst case is a unit sells for more than its
+ * own tag, which is a conversation rather than a loss.
+ *
+ * ONE FUNCTION so the owner can change this rule in one place later — it is
+ * a pricing decision, not an implementation detail.
+ */
+export function variantPrice(group: Record<string, unknown>[]): number | undefined {
+  const prices = group.map(i => num(i.targetSalePrice)).filter((n): n is number => n != null);
+  return prices.length ? Math.max(...prices) : undefined;
+}
+
+const batteryPercent = (v: unknown): number | undefined => {
+  const m = /(\d{1,3})\s*%?/.exec(str(v));
+  if (!m) return undefined;
+  const n = Number(m[1]);
+  return Number.isFinite(n) && n > 0 && n <= 100 ? n : undefined;
+};
+
+/**
+ * "Battery health 86–92%", or "Battery health 91%" when they agree.
+ *
+ * A RANGE, because the group is several physical phones and quoting one
+ * number would be true of one of them and a promise about the others.
+ * Undefined when nothing in the group has a reading — silence is better than
+ * a figure nobody measured.
+ */
+export function batteryRange(group: Record<string, unknown>[]): string | undefined {
+  const values = group.map(i => batteryPercent(i.batteryHealth)).filter((n): n is number => n != null);
+  if (!values.length) return undefined;
+  const lo = Math.min(...values);
+  const hi = Math.max(...values);
+  return lo === hi ? `Battery health ${lo}%` : `Battery health ${lo}–${hi}%`;
+}
+
+/** What the shop gives on what it sells. Stated on the listing, not assumed. */
+export const WARRANTY_LINE = "Covered by our 3-month shop warranty.";
+
+/**
+ * The variant description: condition in plain English, the battery range,
+ * and the warranty. Built from `conditionWords` so the website and the
+ * showroom tablet describe a grade with the same sentence.
+ */
+export function describeGroup(group: Record<string, unknown>[]): string {
+  const lines: string[] = [];
+  const words = conditionWords(group[0]?.condition);
+  if (words) lines.push(words);
+  const battery = batteryRange(group);
+  if (battery) lines.push(battery);
+  lines.push(WARRANTY_LINE);
+  return lines.join(" · ");
+}
+
+/**
+ * The image for the group: a REAL photo of any unit in it, falling back to a
+ * stock one — mirroring domain/devicePhotos.ts's mainPhoto, so the website
+ * shows what the shop's own screens show.
+ *
+ * A photo of one unit standing for several is the honest cost of grouping,
+ * and it is why a real photo wins: a picture of the actual shelf beats a
+ * manufacturer render even when it is of the sibling handset.
+ */
+export function groupImageUrl(group: Record<string, unknown>[]): string | undefined {
+  const photosOf = (i: Record<string, unknown>) =>
+    (Array.isArray(i.photos) ? (i.photos as Record<string, unknown>[]) : []);
+  for (const item of group) {
+    for (const p of photosOf(item)) {
+      if (str(p.kind) === "real" && str(p.url)) return str(p.url);
+    }
+  }
+  for (const item of group) {
+    for (const p of photosOf(item)) {
+      if (str(p.url)) return str(p.url);
+    }
+  }
+  return undefined;
+}
+
+/* ---------------- The payload ---------------- */
+
+export interface ShopifyVariantPayload {
+  /** The group key this variant is, carried for the caller's bookkeeping. */
+  groupKey: string;
+  optionValues: { optionName: string; name: string }[];
+  price: string;
+  /**
+   * How many are on the shelf. Absolute, never a delta.
+   *
+   * NAMED `onHand` RATHER THAN `quantity` ON PURPOSE. `quantity` is on the
+   * showroom's FORBIDDEN_ITEM_FIELDS list — it is an accessory's stock count
+   * there, and public screens do not carry one. A webshop's whole job is to
+   * say how many are left, so this is the one figure of that shape we DO
+   * publish; giving it a different name keeps the forbidden-key assertion in
+   * the tests absolute instead of needing a carve-out that the next field
+   * would quietly widen.
+   */
+  onHand: number;
+  description: string;
+  sku: string;
+}
+
+export interface ShopifyProductPayload {
+  handle: string;
+  title: string;
+  descriptionHtml: string;
+  productType: string;
+  vendor: string;
+  productOptions: { name: string; values: { name: string }[] }[];
+  variants: ShopifyVariantPayload[];
+  imageUrl?: string;
+}
+
+/**
+ * A SKU Shopify can show that is not one of ours.
+ *
+ * The real SKU identifies ONE unit (PHN-000123) and a variant is several, so
+ * putting it here would be false the moment the group holds two. This is
+ * derived from the group key instead — stable, meaningless to a customer,
+ * and it carries no cost, no IMEI and nothing about where the phone came
+ * from. Sending the stored `sku` would also leak how many devices the shop
+ * has ever taken in, which is a number the shop has not chosen to publish.
+ */
+export function variantSku(key: string): string {
+  return `FTT-${key.replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").toUpperCase()}`;
+}
+
+/**
+ * EVERY FIELD THAT LEAVES THE BUILDING, chosen one at a time.
+ *
+ * `items` is every unit of one PRODUCT (one brand+model), eligible or not —
+ * this function does the filtering, so a caller cannot forget to.
+ *
+ * Returns undefined when the product has nothing syncable at all and has
+ * never been pushed; the caller then has nothing to do. A product that HAS
+ * been pushed and has run dry is a different case and does not come through
+ * here — see shopifySync.ts, which sets its variants to 0 rather than
+ * deleting the page.
+ */
+export function buildProductPayload(
+  items: Record<string, unknown>[],
+): ShopifyProductPayload | undefined {
+  const eligible = items.filter(isSyncable);
+  if (!eligible.length) return undefined;
+
+  const handle = productHandle(eligible[0]);
+  if (!handle) return undefined;
+
+  const byKey = new Map<string, Record<string, unknown>[]>();
+  for (const item of eligible) {
+    const key = groupKey(item);
+    if (!key) continue;
+    const list = byKey.get(key);
+    if (list) list.push(item); else byKey.set(key, [item]);
+  }
+
+  const variants: ShopifyVariantPayload[] = [];
+  for (const [key, group] of byKey) {
+    const price = variantPrice(group);
+    if (price == null) continue;              // isSyncable already guarantees one
+    variants.push({
+      groupKey: key,
+      optionValues: [
+        { optionName: "Storage", name: str(group[0].storage) },
+        { optionName: "Color", name: str(group[0].color) },
+        { optionName: "Condition", name: str(group[0].condition) },
+      ],
+      price: price.toFixed(2),
+      onHand: group.length,
+      description: describeGroup(group),
+      sku: variantSku(key),
+    });
+  }
+  if (!variants.length) return undefined;
+
+  // Sorted, so the same shelf always produces the same payload — which is
+  // what lets the hash below mean "nothing changed".
+  variants.sort((a, b) => a.groupKey.localeCompare(b.groupKey));
+
+  const valuesFor = (optionName: string) => {
+    const seen = new Map<string, string>();
+    for (const v of variants) {
+      const value = v.optionValues.find(o => o.optionName === optionName)?.name || "";
+      if (value && !seen.has(value.toLowerCase())) seen.set(value.toLowerCase(), value);
+    }
+    return [...seen.values()].map(name => ({ name }));
+  };
+
+  const title = productTitle(eligible[0]);
+  const parts = [
+    `${title} — refurbished and tested at FlipThatTech.`,
+    WARRANTY_LINE,
+  ];
+  const payload: ShopifyProductPayload = {
+    handle,
+    title,
+    descriptionHtml: parts.map(p => `<p>${escapeHtml(p)}</p>`).join(""),
+    productType: str(eligible[0].deviceType),
+    vendor: str(eligible[0].brand),
+    productOptions: OPTION_NAMES.map(name => ({ name, values: valuesFor(name) })),
+    variants,
+  };
+  const image = groupImageUrl(eligible);
+  if (image) payload.imageUrl = image;
+  return payload;
+}
+
+/** Nothing here is attacker-controlled, but a stray `<` in a model name is. */
+function escapeHtml(s: string): string {
+  return s.replace(/[&<>"']/g, c =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c] as string));
+}
+
+/* ---------------- The debounce ---------------- */
+
+/**
+ * A STABLE FINGERPRINT OF WHAT WE WOULD SEND.
+ *
+ * Not a hash of the inventory documents: two writes that change a cost and a
+ * note produce the same listing, and the point is to skip THAT. Sorted keys,
+ * so object order never makes an identical payload look different.
+ */
+export function payloadHash(payload: ShopifyProductPayload): string {
+  const json = stableJson(payload);
+  let h = 5381;
+  for (let i = 0; i < json.length; i++) h = ((h * 33) ^ json.charCodeAt(i)) >>> 0;
+  return `${h.toString(36)}:${json.length}`;
+}
+
+/**
+ * Key-sorted JSON, all the way down.
+ *
+ * NOT `JSON.stringify(x, Object.keys(x).sort())`, which is the trap this
+ * function exists to have been caught by: the ARRAY form of the replacer is
+ * an allow-list of key names applied at EVERY depth, so every nested object
+ * serialises as `{}`. The first draft used it, and the hash was blind to
+ * price, quantity and description — a debounce that skipped real changes and
+ * left the site claiming phones the shelf no longer had. The test that
+ * caught it is "a real change goes straight through".
+ */
+function stableJson(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableJson(v)}`).join(",")}}`;
+}
+
+/** How long a group stays quiet after a sync, when nothing it would send changed. */
+export const DEBOUNCE_MS = 10_000;
+
+/**
+ * SKIP ONLY WHEN BOTH ARE TRUE: it synced moments ago AND the payload is
+ * identical.
+ *
+ * A bulk edit — the owner retagging thirty phones — fires the trigger thirty
+ * times for one product, and twenty-nine of those would send the same bytes.
+ * The time alone is not enough to skip on: a real change arriving two
+ * seconds after another real change must still go, or the shelf and the site
+ * disagree until somebody touches a record again. The hash alone is not
+ * enough either, or a retry after a failure would never re-send.
+ */
+export function shouldSkipSync(
+  last: { syncedAt?: unknown; hash?: unknown } | undefined,
+  hash: string,
+  now: number,
+): boolean {
+  if (!last) return false;
+  const syncedAt = typeof last.syncedAt === "number" ? last.syncedAt : 0;
+  if (!syncedAt || now - syncedAt >= DEBOUNCE_MS) return false;
+  return last.hash === hash;
+}
+
+/* ---------------- The kill switch ---------------- */
+
+/**
+ * OFF UNTIL SOMEBODY TURNS IT ON, and off for anything that is not exactly
+ * "on".
+ *
+ * A typo in config must not push products to a live store, so this is an
+ * allow-list of one value rather than a check for "off". The whole
+ * integration is one-way until the order-import PR lands, so the ability to
+ * stop it from config without a deploy is the safety net that matters most.
+ */
+export function syncEnabled(flag: unknown): boolean {
+  return String(flag ?? "").trim().toLowerCase() === "on";
+}
+
+/* ---------------- Rate limits ---------------- */
+
+export interface ThrottleStatus {
+  maximumAvailable?: number;
+  currentlyAvailable?: number;
+  restoreRate?: number;
+}
+
+/**
+ * HOW LONG TO WAIT BEFORE THE NEXT CALL.
+ *
+ * Shopify's GraphQL Admin API is a leaky bucket: every response carries
+ * `extensions.cost.throttleStatus` saying how many points are left and how
+ * fast they come back. Waiting for the points the NEXT call will cost is the
+ * difference between a backfill that finishes and one that spends its
+ * second half being throttled.
+ *
+ * Zero when there is already enough in the bucket — the common case, and no
+ * reason to sleep.
+ */
+export function backoffMs(throttle: ThrottleStatus | undefined, nextCost: number): number {
+  const available = typeof throttle?.currentlyAvailable === "number" ? throttle.currentlyAvailable : Infinity;
+  const restore = typeof throttle?.restoreRate === "number" && throttle.restoreRate > 0
+    ? throttle.restoreRate : 50;
+  if (available >= nextCost) return 0;
+  return Math.ceil(((nextCost - available) / restore) * 1000);
+}
+
+/* ---------------- The inventory mutation's input ---------------- */
+
+export interface QuantityInput {
+  inventoryItemId: string;
+  locationId: string;
+  quantity: number;
+  changeFromQuantity: null;
+}
+
+/**
+ * ABSOLUTE QUANTITIES, AND AN EXPLICIT OPT-OUT OF COMPARE-AND-SWAP.
+ *
+ * Two things the Shopify docs make load-bearing:
+ *
+ *   • `inventorySetQuantities` sets an absolute value, which is what a
+ *     retry-safe sync needs — a delta applied twice drifts, and this cannot.
+ *     The dashboard is the source of truth for stock, which is the condition
+ *     Shopify attaches to using this mutation at all.
+ *
+ *   • SINCE API 2026-04 `changeFromQuantity` is REQUIRED on every entry.
+ *     Omitting it is an error, not a default. Passing `null` is the
+ *     documented way to opt out of the compare-and-swap check, and opting
+ *     out is right here precisely because we are the source of truth: there
+ *     is no "expected current value" to compare against that is more
+ *     authoritative than the number we are sending.
+ *
+ * Written as a function so that requirement is in one place and tested,
+ * rather than being a property of a string literal somewhere in a template.
+ */
+export function inventoryQuantitiesInput(
+  rows: { inventoryItemId: string; quantity: number }[],
+  locationId: string,
+): QuantityInput[] {
+  return rows.map(r => ({
+    inventoryItemId: r.inventoryItemId,
+    locationId,
+    quantity: Math.max(0, Math.round(r.quantity)),
+    changeFromQuantity: null,
+  }));
+}

@@ -1,0 +1,579 @@
+import { onDocumentWritten } from "firebase-functions/v2/firestore";
+import { onCall, HttpsError, CallableRequest } from "firebase-functions/v2/https";
+import { defineSecret, defineString } from "firebase-functions/params";
+import * as admin from "firebase-admin";
+import {
+  SHOPIFY_API_VERSION, ShopifyProductPayload, ThrottleStatus,
+  backoffMs, buildProductPayload, inventoryQuantitiesInput, isSyncable,
+  payloadHash, productKeysToRecompute, shouldSkipSync, syncEnabled,
+} from "./shopifyPolicy";
+
+/**
+ * ONE-WAY INVENTORY SYNC: FTT-DASHBOARD → SHOPIFY.
+ *
+ * The dashboard is the source of truth for stock. Listing phones on Shopify
+ * by hand is double entry, and a unit sold at the counter or on Facebook
+ * Marketplace stays live on the website until somebody remembers to take it
+ * down — so it can sell twice.
+ *
+ * READ THIS BEFORE PUBLISHING ANYTHING. This PR is the listing half only.
+ * Nothing comes BACK from Shopify yet: if a customer buys on the website,
+ * the dashboard does not know, and the next inventory write recomputes an
+ * absolute count that puts the sold unit back on sale. That is an oversell.
+ * Two things keep it theoretical until the order-import change lands:
+ *
+ *   • products are CREATED AS DRAFT, so nothing is buyable until the owner
+ *     deliberately publishes it;
+ *   • SHOPIFY_SYNC defaults to "off".
+ *
+ * The follow-up adds an `orders/create` webhook that assigns a specific IMEI
+ * to the order and marks that unit reserved. Until then, treat a published
+ * product as a decision to accept the risk.
+ *
+ * The decisions — grouping, pricing, what may leave the building — are in
+ * shopifyPolicy.ts and tested there. This file is the part that cannot be:
+ * Firestore reads, HTTP, and the bookkeeping that makes a retry safe.
+ */
+
+/* ---------------- Config ---------------- */
+
+/**
+ * The Admin API token, in Secret Manager and never shipped to a client:
+ *   firebase functions:secrets:set SHOPIFY_ADMIN_TOKEN
+ *
+ * WHICH TOKEN, AND A WRINKLE WORTH KNOWING BEFORE YOU TRY. Shopify no longer
+ * lets anyone create an "admin-created custom app", which is where
+ * non-expiring Admin API tokens came from. So:
+ *
+ *   • an EXISTING legacy custom app still has one, it still does not expire,
+ *     and this secret is all that is needed;
+ *   • a NEW integration means an app in the Dev Dashboard and the client
+ *     credentials grant, whose token EXPIRES IN 24 HOURS — a static secret
+ *     would work for a day and then stop.
+ *
+ * Both are supported. Set the token if you have one; otherwise set the
+ * client id and secret and a token is fetched and cached per instance. The
+ * app needs `write_products` and `write_inventory` either way.
+ */
+const SHOPIFY_ADMIN_TOKEN = defineSecret("SHOPIFY_ADMIN_TOKEN");
+const SHOPIFY_CLIENT_SECRET = defineSecret("SHOPIFY_CLIENT_SECRET");
+
+/** "flipthattech.myshopify.com" — the store's permanent domain, not its vanity one. */
+const SHOPIFY_STORE_DOMAIN = defineString("SHOPIFY_STORE_DOMAIN", { default: "" });
+/** "gid://shopify/Location/123" — which location's stock these counts are. */
+const SHOPIFY_LOCATION_ID = defineString("SHOPIFY_LOCATION_ID", { default: "" });
+/** Only for the client-credentials path above. Not a secret; the secret is. */
+const SHOPIFY_CLIENT_ID = defineString("SHOPIFY_CLIENT_ID", { default: "" });
+
+/**
+ * THE KILL SWITCH, and it is off until somebody turns it on.
+ *
+ * Config rather than a deploy: the thing most likely to be needed in a hurry
+ * is stopping this, and "off" has to be reachable faster than a build.
+ */
+const SHOPIFY_SYNC = defineString("SHOPIFY_SYNC", { default: "off" });
+
+const SECRETS = [SHOPIFY_ADMIN_TOKEN, SHOPIFY_CLIENT_SECRET];
+const REGION = "us-central1";
+
+/* ---------------- The Shopify client ---------------- */
+
+export interface ShopifyResponse {
+  data?: Record<string, unknown>;
+  errors?: unknown;
+  extensions?: { cost?: { actualQueryCost?: number; throttleStatus?: ThrottleStatus } };
+}
+
+/** Swappable so the tests can assert "no network call" without one. */
+export type GraphqlFn = (query: string, variables: Record<string, unknown>) => Promise<ShopifyResponse>;
+
+let cachedToken: { value: string; expiresAt: number } | undefined;
+
+/**
+ * A token, from whichever of the two paths is configured.
+ *
+ * Cached per instance and refreshed a minute early, because a client
+ * credentials token lasts 24 hours and a cold instance asking for a fresh
+ * one on every call would be a request Shopify counts and we do not need.
+ */
+async function accessToken(): Promise<string> {
+  const direct = SHOPIFY_ADMIN_TOKEN.value().trim();
+  if (direct) return direct;
+
+  const id = SHOPIFY_CLIENT_ID.value().trim();
+  const secret = SHOPIFY_CLIENT_SECRET.value().trim();
+  const domain = SHOPIFY_STORE_DOMAIN.value().trim();
+  if (!id || !secret || !domain) {
+    throw new Error("Shopify is not configured: set SHOPIFY_ADMIN_TOKEN, or SHOPIFY_CLIENT_ID + SHOPIFY_CLIENT_SECRET.");
+  }
+  if (cachedToken && cachedToken.expiresAt > Date.now() + 60_000) return cachedToken.value;
+
+  const res = await fetch(`https://${domain}/admin/oauth/access_token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "client_credentials", client_id: id, client_secret: secret }),
+  });
+  const body = (await res.json().catch(() => ({}))) as { access_token?: string; expires_in?: number };
+  if (!res.ok || !body.access_token) throw new Error(`Shopify token request failed (${res.status}).`);
+  cachedToken = {
+    value: body.access_token,
+    expiresAt: Date.now() + (Number(body.expires_in) || 3600) * 1000,
+  };
+  return cachedToken.value;
+}
+
+/**
+ * One GraphQL call, with the throttle respected.
+ *
+ * A 200 OK can still be a failure here — the GraphQL Admin API reports
+ * errors in the body — so the status code is not the check. THROTTLED comes
+ * back that way too, which is why the retry reads the bucket rather than a
+ * Retry-After header.
+ */
+async function callShopify(query: string, variables: Record<string, unknown>): Promise<ShopifyResponse> {
+  const domain = SHOPIFY_STORE_DOMAIN.value().trim();
+  if (!domain) throw new Error("SHOPIFY_STORE_DOMAIN is not set.");
+  const token = await accessToken();
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const res = await fetch(`https://${domain}/admin/api/${SHOPIFY_API_VERSION}/graphql.json`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Shopify-Access-Token": token },
+      body: JSON.stringify({ query, variables }),
+    });
+    const body = (await res.json().catch(() => ({}))) as ShopifyResponse;
+
+    const throttled = Array.isArray(body.errors)
+      && body.errors.some((e: unknown) =>
+        String((e as { extensions?: { code?: unknown } })?.extensions?.code ?? "") === "THROTTLED");
+    if (res.status === 429 || throttled) {
+      // Wait for the points the next attempt will need, from the bucket the
+      // response just described, rather than a fixed sleep.
+      const cost = body.extensions?.cost?.actualQueryCost ?? 100;
+      await sleep(Math.max(1000, backoffMs(body.extensions?.cost?.throttleStatus, cost)));
+      continue;
+    }
+    if (!res.ok) throw new Error(`Shopify responded ${res.status}.`);
+    if (body.errors) throw new Error(`Shopify GraphQL error: ${JSON.stringify(body.errors).slice(0, 400)}`);
+    return body;
+  }
+  throw new Error("Shopify stayed throttled after three attempts.");
+}
+
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+
+/* ---------------- The two mutations ---------------- */
+
+const PRODUCT_BY_HANDLE = `#graphql
+  query ProductByHandle($handle: String!) {
+    productByIdentifier(identifier: { handle: $handle }) {
+      id
+      status
+      variants(first: 100) {
+        nodes { id sku inventoryItem { id } }
+      }
+    }
+  }`;
+
+const PRODUCT_SET = `#graphql
+  mutation UpsertProduct($input: ProductSetInput!, $identifier: ProductSetIdentifiers!) {
+    productSet(input: $input, identifier: $identifier, synchronous: true) {
+      product {
+        id
+        variants(first: 100) {
+          nodes { id sku inventoryItem { id } }
+        }
+      }
+      userErrors { field message }
+    }
+  }`;
+
+const INVENTORY_SET = `#graphql
+  mutation SetInventory($input: InventorySetQuantitiesInput!) {
+    inventorySetQuantities(input: $input) {
+      inventoryAdjustmentGroup { id }
+      userErrors { field message code }
+    }
+  }`;
+
+interface ExistingProduct {
+  id: string;
+  status: string;
+  variants: { id: string; sku: string; inventoryItemId: string }[];
+}
+
+async function readProduct(graphql: GraphqlFn, handle: string): Promise<ExistingProduct | undefined> {
+  const body = await graphql(PRODUCT_BY_HANDLE, { handle });
+  const p = (body.data?.productByIdentifier ?? undefined) as Record<string, any> | undefined;
+  if (!p?.id) return undefined;
+  return {
+    id: String(p.id),
+    status: String(p.status ?? ""),
+    variants: ((p.variants?.nodes ?? []) as Record<string, any>[]).map(v => ({
+      id: String(v.id ?? ""),
+      sku: String(v.sku ?? ""),
+      inventoryItemId: String(v.inventoryItem?.id ?? ""),
+    })),
+  };
+}
+
+/**
+ * Upsert one product, then set its variant quantities.
+ *
+ * THE STATUS IS ONLY EVER SET ON CREATE, and that is not a detail.
+ * `productSet` is DECLARATIVE: it writes the complete state of the product,
+ * so anything sent is applied and anything omitted is dropped. Sending
+ * `status: DRAFT` on every sync would quietly un-publish a product the owner
+ * had deliberately published, every time a phone sold. So it is sent only
+ * when there is no product yet, and an existing one keeps whatever the owner
+ * chose.
+ *
+ * The image follows the same rule and for the same reason: sent when the
+ * product is created, left alone afterwards, so a better photo somebody
+ * uploaded in Shopify is not overwritten by a shelf snapshot on the next
+ * write.
+ */
+async function upsertProduct(
+  graphql: GraphqlFn,
+  payload: ShopifyProductPayload,
+  locationId: string,
+): Promise<void> {
+  const existing = await readProduct(graphql, payload.handle);
+
+  const input: Record<string, unknown> = {
+    handle: payload.handle,
+    title: payload.title,
+    descriptionHtml: payload.descriptionHtml,
+    productType: payload.productType,
+    vendor: payload.vendor,
+    productOptions: payload.productOptions,
+    variants: payload.variants.map(v => ({
+      optionValues: v.optionValues,
+      price: v.price,
+      sku: v.sku,
+      inventoryItem: { tracked: true },
+    })),
+  };
+  if (!existing) {
+    // NEW PRODUCTS ARE NOT BUYABLE. See this file's header.
+    input.status = "DRAFT";
+    if (payload.imageUrl) {
+      input.files = [{ originalSource: payload.imageUrl, contentType: "IMAGE", alt: payload.title }];
+    }
+  }
+
+  const body = await graphql(PRODUCT_SET, {
+    input,
+    identifier: { handle: payload.handle },
+  });
+  const result = (body.data?.productSet ?? {}) as Record<string, any>;
+  const errs = (result.userErrors ?? []) as { message?: string }[];
+  if (errs.length) throw new Error(`productSet refused: ${errs.map(e => e.message).join("; ")}`);
+
+  // The variants come back from the mutation itself, so the quantities go to
+  // the inventory items this call just created or confirmed — never to ids
+  // read before the write, which a concurrent sync could have replaced.
+  const variants = ((result.product?.variants?.nodes ?? []) as Record<string, any>[]).map(v => ({
+    sku: String(v.sku ?? ""),
+    inventoryItemId: String(v.inventoryItem?.id ?? ""),
+  }));
+  const bySku = new Map(variants.map(v => [v.sku, v.inventoryItemId]));
+
+  const rows = payload.variants
+    .map(v => ({ inventoryItemId: bySku.get(v.sku) || "", quantity: v.onHand }))
+    .filter(r => r.inventoryItemId);
+  if (!rows.length) return;
+
+  const inventoryBody = await graphql(INVENTORY_SET, {
+    input: {
+      name: "available",
+      reason: "correction",
+      referenceDocumentUri: "ftt-dashboard://inventory-sync",
+      quantities: inventoryQuantitiesInput(rows, locationId),
+    },
+  });
+  const invErrs = ((inventoryBody.data?.inventorySetQuantities as Record<string, any>)?.userErrors ?? []) as
+    { message?: string }[];
+  if (invErrs.length) {
+    throw new Error(`inventorySetQuantities refused: ${invErrs.map(e => e.message).join("; ")}`);
+  }
+}
+
+/**
+ * A product whose last unit sold: every variant goes to zero and the product
+ * STAYS.
+ *
+ * Deleting it would break the URL, any link to it, and whatever search
+ * ranking the page earned — and the shop will have another iPhone 13 next
+ * week. "Sold out" is the honest state and it is also the useful one.
+ */
+async function zeroOutProduct(graphql: GraphqlFn, handle: string, locationId: string): Promise<void> {
+  const existing = await readProduct(graphql, handle);
+  if (!existing) return;                        // never pushed; nothing to zero
+  const rows = existing.variants
+    .filter(v => v.inventoryItemId)
+    .map(v => ({ inventoryItemId: v.inventoryItemId, quantity: 0 }));
+  if (!rows.length) return;
+  await graphql(INVENTORY_SET, {
+    input: {
+      name: "available",
+      reason: "correction",
+      referenceDocumentUri: "ftt-dashboard://inventory-sync",
+      quantities: inventoryQuantitiesInput(rows, locationId),
+    },
+  });
+}
+
+/* ---------------- Syncing one product key ---------------- */
+
+/**
+ * The Firestore handle, as an argument rather than a global reach.
+ *
+ * Same reasoning as `graphql` above: the two things this file does that a
+ * test cannot have — a network and a database — are both passed in, so the
+ * tests exercise the real control flow instead of a structural impression of
+ * it. The default is the real one, so no caller in production says anything.
+ */
+export type Db = admin.firestore.Firestore;
+const db = (): Db => admin.firestore();
+
+/**
+ * Read every unit of one brand+model, then push it.
+ *
+ * The query is on `brand` and `model` — fields Firestore can index — and the
+ * rest of the filtering is done in memory by `isSyncable`, because
+ * "eligible" is five conditions across four fields and a composite index per
+ * combination is not a trade worth making for a shelf this size.
+ */
+export async function syncProductKey(
+  ws: string,
+  key: string,
+  graphql: GraphqlFn,
+  locationId: string,
+  opts: { items?: Record<string, unknown>[]; brandHint?: string; now?: number; db?: Db } = {},
+): Promise<"synced" | "zeroed" | "skipped"> {
+  const now = opts.now ?? Date.now();
+  const store = opts.db ?? db();
+  const [brand, model] = key.split("|");
+
+  /*
+   * WHICH DOCUMENTS TO READ.
+   *
+   * The backfill has already read the whole collection once and hands the
+   * rows in — one scan for every product rather than one per product.
+   *
+   * The trigger has not, and must not: a full scan on every inventory write
+   * would be hundreds of document reads per keystroke-sized edit, and a
+   * bulk retag of thirty phones would pay it thirty times before the
+   * debounce ever gets a chance to help. So it narrows on the raw brand
+   * string from the document that fired — one equality on one field, no
+   * composite index — and the rest of the matching is in memory.
+   *
+   * MATCHED ON THE NORMALIZED VALUE, so "iPhone 13 " and "iphone 13" are one
+   * product: the same rule `groupKey` uses, applied to the read.
+   *
+   * THE LIMIT OF THAT, SAID OUT LOUD: a brand written two ways ("Apple" and
+   * "apple") is two queries' worth of documents, so a unit under the other
+   * spelling is not seen by the trigger and its sibling's count is short by
+   * one until the backfill runs. Model casing — the one that actually drifts,
+   * being typed rather than picked — is handled, because the model filter is
+   * in memory. Fixing brand casing properly means a normalized field on the
+   * record and a backfill to populate it, which is its own change.
+   */
+  const items = opts.items ?? await (async () => {
+    const hint = (opts.brandHint ?? "").trim();
+    const q = hint
+      ? store.collection(`user_data/${ws}/inventory`).where("brand", "==", hint)
+      : store.collection(`user_data/${ws}/inventory`);
+    const snap = await q.get();
+    return snap.docs.map(d => ({ id: d.id, ...d.data() } as Record<string, unknown>));
+  })();
+
+  const norm = (v: unknown) => String(v ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+  const members = items.filter(i => norm(i.brand) === brand && norm(i.model) === model);
+
+  const payload = buildProductPayload(members);
+  const stateRef = store.doc(`user_data/${ws}/shopifySync/${encodeURIComponent(key)}`);
+
+  if (!payload) {
+    // Nothing eligible left. If this product was ever pushed, it is sold out
+    // rather than gone.
+    const prior = (await stateRef.get()).data() as Record<string, unknown> | undefined;
+    const handle = String(prior?.handle ?? "");
+    if (!handle) return "skipped";
+    await zeroOutProduct(graphql, handle, locationId);
+    await stateRef.set(
+      { handle, hash: "", syncedAt: now, quantity: 0, error: null },
+      { merge: true },
+    );
+    return "zeroed";
+  }
+
+  const hash = payloadHash(payload);
+  const prior = (await stateRef.get()).data() as Record<string, unknown> | undefined;
+  if (shouldSkipSync(prior, hash, now)) return "skipped";
+
+  await upsertProduct(graphql, payload, locationId);
+  await stateRef.set(
+    {
+      handle: payload.handle,
+      hash,
+      syncedAt: now,
+      quantity: payload.variants.reduce((n, v) => n + v.onHand, 0),
+      error: null,
+    },
+    { merge: true },
+  );
+
+  // "Listed elsewhere" on the units that are live, so the till's existing
+  // double-sell warning names Shopify before somebody rings one up.
+  await markListed(store, ws, members);
+  return "synced";
+}
+
+/**
+ * Add or remove 'shopify' on each unit's `listedPlatforms`.
+ *
+ * Only ever touches that one field, and only when it would change — an
+ * unconditional write here would re-trigger this very function on every
+ * unit, forever.
+ */
+async function markListed(store: Db, ws: string, items: Record<string, unknown>[]): Promise<void> {
+  const batch = store.batch();
+  let writes = 0;
+  for (const item of items) {
+    const id = String(item.id ?? "");
+    if (!id) continue;
+    const current = Array.isArray(item.listedPlatforms) ? (item.listedPlatforms as string[]) : [];
+    const has = current.includes("shopify");
+    const should = isSyncable(item);
+    if (has === should) continue;
+    const next = should ? [...current, "shopify"] : current.filter(p => p !== "shopify");
+    batch.set(store.doc(`user_data/${ws}/inventory/${id}`), { listedPlatforms: next }, { merge: true });
+    writes++;
+  }
+  if (writes) await batch.commit();
+}
+
+/* ---------------- The trigger ---------------- */
+
+/**
+ * Every inventory write, filtered down to the ones that could change a
+ * listing — the same trigger shape as deviceImage.ts's autoDevicePhoto.
+ *
+ * BOTH SIDES OF THE WRITE are recomputed, because an edit to the model or
+ * the colour moves a unit from one product to another and leaves the old one
+ * over-counted.
+ */
+export const shopifyInventorySync = onDocumentWritten(
+  { document: "user_data/{ws}/inventory/{itemId}", region: REGION, secrets: SECRETS },
+  async (event) => {
+    if (!syncEnabled(SHOPIFY_SYNC.value())) return;
+    const locationId = SHOPIFY_LOCATION_ID.value().trim();
+    if (!locationId) return;
+
+    const before = event.data?.before?.data() as Record<string, unknown> | undefined;
+    const after = event.data?.after?.data() as Record<string, unknown> | undefined;
+    const keys = productKeysToRecompute(before, after);
+    if (!keys.length) return;
+
+    const ws = event.params.ws as string;
+    for (const key of keys) {
+      // The RAW brand, from whichever side of the write carries the key —
+      // the query above narrows on the stored string, not the normalized one.
+      const brandHint = [after, before]
+        .map(i => String(i?.brand ?? "").trim())
+        .find(b => b && b.toLowerCase().replace(/\s+/g, " ") === key.split("|")[0]);
+      try {
+        await syncProductKey(ws, key, callShopify, locationId, { brandHint });
+      } catch (e) {
+        // One product failing must not stop the others, and the owner needs
+        // to be able to see it without reading logs.
+        await recordError(ws, key, e);
+      }
+    }
+  }
+);
+
+async function recordError(ws: string, key: string, e: unknown): Promise<void> {
+  const message = e instanceof Error ? e.message : String(e);
+  await db().doc(`user_data/${ws}/meta/shopify`).set(
+    { lastError: message.slice(0, 500), lastErrorAt: Date.now(), lastErrorKey: key },
+    { merge: true },
+  ).catch(() => { /* the sync failing is the news; this failing is not */ });
+}
+
+/* ---------------- The backfill ---------------- */
+
+/**
+ * "Sync all to Shopify" — the first upload, and the way back from anything.
+ *
+ * OWNER ONLY, with the role read from Firestore by uid the way every other
+ * privileged callable here does it: a role in the request body is not read
+ * and cannot be forged.
+ *
+ * It recomputes every product from scratch, so it is also the recovery path
+ * when the trigger has missed writes — after a spell with the kill switch
+ * off, say.
+ */
+export const shopifySyncAll = onCall(
+  { region: REGION, secrets: SECRETS, timeoutSeconds: 540 },
+  async (request: CallableRequest<unknown>) => {
+    const uid = request.auth?.uid;
+    if (!uid) throw new HttpsError("unauthenticated", "Sign in first.");
+
+    const userSnap = await db().doc(`users/${uid}`).get();
+    const user = userSnap.data() as Record<string, unknown> | undefined;
+    const ws = String(user?.workspaceId ?? "");
+    if (!ws || user?.disabled === true) throw new HttpsError("permission-denied", "Not allowed.");
+    if (user?.role !== "owner") {
+      throw new HttpsError("permission-denied", "Only the owner can sync to Shopify.");
+    }
+
+    if (!syncEnabled(SHOPIFY_SYNC.value())) {
+      throw new HttpsError("failed-precondition", "Shopify sync is turned off (SHOPIFY_SYNC).");
+    }
+    const locationId = SHOPIFY_LOCATION_ID.value().trim();
+    if (!locationId) {
+      throw new HttpsError("failed-precondition", "SHOPIFY_LOCATION_ID is not set.");
+    }
+
+    // ONE SCAN FOR THE WHOLE RUN. The rows are handed to each product below
+    // rather than re-read per key, so a shelf of 800 devices is 800 document
+    // reads for the whole backfill and not 800 per product.
+    const snap = await db().collection(`user_data/${ws}/inventory`).get();
+    const items = snap.docs.map(d => ({ id: d.id, ...d.data() } as Record<string, unknown>));
+    const keys = new Set<string>();
+    for (const item of items) {
+      for (const key of productKeysToRecompute(undefined, item)) keys.add(key);
+    }
+    // Products that have been pushed before but have nothing eligible now:
+    // they are sold out, not gone, and the backfill is where that is caught.
+    const pushed = await db().collection(`user_data/${ws}/shopifySync`).get();
+    for (const doc of pushed.docs) {
+      const key = decodeURIComponent(doc.id);
+      if (key.includes("|")) keys.add(key);
+    }
+
+    let synced = 0;
+    let failed = 0;
+    const now = Date.now();
+    for (const key of keys) {
+      try {
+        // `now` is passed so the debounce cannot skip a product inside one
+        // backfill run — every key here is being asked for deliberately.
+        const outcome = await syncProductKey(ws, key, callShopify, locationId, { items, now });
+        if (outcome !== "skipped") synced++;
+      } catch (e) {
+        failed++;
+        await recordError(ws, key, e);
+      }
+    }
+
+    await db().doc(`user_data/${ws}/meta/shopify`).set(
+      { lastSyncAt: now, lastSyncProducts: synced, lastSyncFailed: failed, ...(failed ? {} : { lastError: null }) },
+      { merge: true },
+    );
+    return { products: keys.size, synced, failed };
+  }
+);

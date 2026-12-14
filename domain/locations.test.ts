@@ -327,6 +327,14 @@ describe('WHAT EACH STAGE DID, AND DID NOT, CHANGE', () => {
       // and `setPcBuilds` are the only readers, and `PcBuild` itself still
       // has no store, which that file also asserts.
       'domain/pcBuildsStore.test.ts',
+      // A NAME COLLISION, NOT A READER. These say `locationId` about a
+      // SHOPIFY location — the warehouse a stock count is filed against on
+      // the website — which has nothing to do with which FTT store a record
+      // belongs to. They are listed so this scan stays exhaustive; if one of
+      // them ever starts reading an item's own store it must go through
+      // `recordStore` like everything else on this list.
+      'functions/src/shopifySync.ts', 'functions/src/shopifyPolicy.ts',
+      'functions/src/shopifyPolicy.test.ts',
       'components/RepairsView.tsx', 'components/DropOffView.tsx',
       'components/repairsStoreScope.test.tsx', 'components/dropOffsStoreScope.test.tsx',
       'components/InventoryView.tsx', 'components/InventoryView.storeScope.test.tsx',

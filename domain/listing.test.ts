@@ -5,8 +5,12 @@ import {
 } from './listing';
 
 describe('LISTING_PLATFORMS', () => {
-  it('exposes the 5 required platforms', () => {
-    expect(LISTING_PLATFORMS.map(p => p.value)).toEqual(['bestbuy', 'kijiji', 'facebook', 'ebay', 'other']);
+  it('exposes every platform, with Shopify beside the hand-ticked ones', () => {
+    // 'shopify' joined the list when the inventory sync landed. It is kept in
+    // order rather than appended after 'other', because 'other' reads as the
+    // end of a list and anything past it looks like an afterthought.
+    expect(LISTING_PLATFORMS.map(p => p.value))
+      .toEqual(['bestbuy', 'kijiji', 'facebook', 'ebay', 'shopify', 'other']);
   });
 });
 
@@ -17,6 +21,26 @@ describe('listingPlatformLabel', () => {
     expect(listingPlatformLabel('facebook')).toBe('Facebook Marketplace');
     expect(listingPlatformLabel('ebay')).toBe('eBay');
     expect(listingPlatformLabel('other')).toBe('Other');
+  });
+
+  it('SHOPIFY IS ONE OF THEM — the shop\'s own site warns as loudly as eBay', () => {
+    // Set by the server, not by a person ticking a box
+    // (functions/src/shopifySync.ts), but it reads like any other platform
+    // in the till's double-sell warning, which is the point of putting it in
+    // the same list rather than giving it its own quieter treatment.
+    expect(listingPlatformLabel('shopify')).toBe('Shopify');
+    expect(LISTING_PLATFORMS.map(p => p.value)).toContain('shopify');
+  });
+
+  it('every platform in the list has a label, so none can read as its raw id', () => {
+    for (const p of LISTING_PLATFORMS) {
+      expect(listingPlatformLabel(p.value)).toBe(p.label);
+      expect(listingPlatformLabel(p.value)).not.toBe(p.value);
+    }
+  });
+
+  it('and it joins with the hand-ticked ones', () => {
+    expect(listingPlatformsLabel(['shopify', 'ebay'])).toBe('Shopify, eBay');
   });
 });
 

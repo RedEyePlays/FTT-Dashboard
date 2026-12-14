@@ -105,6 +105,29 @@ export interface AppMeta { notes?: Note[]; tasks?: Task[]; skuCounters?: Record<
 export function subscribeMeta(uid: string, cb: (m: AppMeta) => void, onError: (e: Error) => void) {
   return onSnapshot(metaRef(uid), snap => cb((snap.data() as AppMeta) || {}), onError);
 }
+
+/**
+ * The Shopify integration's own meta document — last sync, last error.
+ *
+ * Its OWN document rather than a field on meta/app: it is written by a Cloud
+ * Function on a trigger, and the app writes meta/app from the client. Two
+ * writers on one document is how a last-error line ends up clobbering a
+ * setting somebody just saved.
+ *
+ * Subscribed only by the owner's Settings panel, so an absent document (the
+ * ordinary state until the first sync) is an empty object, not an error.
+ */
+export function subscribeShopifyMeta(
+  uid: string,
+  cb: (m: Record<string, unknown>) => void,
+  onError: (e: Error) => void,
+) {
+  return onSnapshot(
+    doc(db, 'user_data', uid, 'meta', 'shopify'),
+    snap => cb((snap.data() as Record<string, unknown>) || {}),
+    onError,
+  );
+}
 export const saveMeta = (uid: string, meta: Partial<AppMeta>) => setDoc(metaRef(uid), clean(meta), { merge: true });
 
 /**

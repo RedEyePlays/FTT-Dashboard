@@ -71,6 +71,18 @@ export { syncKioskStaff } from "./kioskStaff";
 // switchUser.ts.
 export { switchUser } from "./switchUser";
 
+// --- Shopify: one-way inventory sync -----------------------------------
+//
+// The dashboard is the source of truth for stock; this pushes it to the
+// website so a unit sold at the counter stops being for sale online.
+//
+// ONE-WAY, AND NOT SAFE TO PUBLISH YET. Orders do not come back, so a
+// Shopify sale is invisible here and the next inventory write puts the sold
+// unit back on sale. Products are created as DRAFT and SHOPIFY_SYNC defaults
+// to "off" for that reason — see src/shopifySync.ts's header before
+// publishing anything.
+export { shopifyInventorySync, shopifySyncAll } from "./shopifySync";
+
 // --- AI provider keys ---------------------------------------------------
 //
 // Both keys live in Firebase's server-side Secret Manager and are NEVER
