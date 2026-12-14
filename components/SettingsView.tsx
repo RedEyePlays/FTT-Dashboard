@@ -3,7 +3,7 @@ import {
   Store, Building2, Wrench, ShoppingCart, Percent, Tag, Contact, LayoutDashboard,
   Palette, ShieldCheck, DatabaseBackup, Info, Save, RotateCcw, Check, Lock, Plus, Trash2,
   Download, RefreshCw, Loader2, CalendarClock, SlidersHorizontal, Copy, DollarSign, Archive, ArchiveRestore, Star,
-  Monitor, ExternalLink, AlertTriangle, Gauge,
+  Monitor, ExternalLink, AlertTriangle, Gauge, Plug,
 } from 'lucide-react';
 import { Role, Permission, BreakReason } from '../types';
 import {
@@ -39,7 +39,7 @@ import { BackupFileMeta } from '../services/backupStorage';
 
 type SectionId =
   | 'general' | 'store' | 'repairs' | 'checkout' | 'taxes' | 'labels'
-  | 'customers' | 'operations' | 'kiosk' | 'builds' | 'payroll' | 'expenses' | 'reviews' | 'dashboard' | 'appearance' | 'roles' | 'data' | 'about';
+  | 'customers' | 'operations' | 'kiosk' | 'builds' | 'payroll' | 'expenses' | 'reviews' | 'dashboard' | 'appearance' | 'roles' | 'integrations' | 'data' | 'about';
 
 const SECTIONS: { id: SectionId; label: string; icon: React.ReactNode }[] = [
   { id: 'general', label: 'General', icon: <Store className="w-4 h-4" /> },
@@ -58,6 +58,7 @@ const SECTIONS: { id: SectionId; label: string; icon: React.ReactNode }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard className="w-4 h-4" /> },
   { id: 'appearance', label: 'Appearance', icon: <Palette className="w-4 h-4" /> },
   { id: 'roles', label: 'Security & Roles', icon: <ShieldCheck className="w-4 h-4" /> },
+  { id: 'integrations', label: 'Integrations', icon: <Plug className="w-4 h-4" /> },
   { id: 'data', label: 'Data & Backups', icon: <DatabaseBackup className="w-4 h-4" /> },
   { id: 'about', label: 'About', icon: <Info className="w-4 h-4" /> },
 ];
@@ -99,9 +100,18 @@ interface Props {
    * backfill runner it needs.
    */
   locationsSlot?: React.ReactNode;
+  /**
+   * The integrations panel (components/ShopifyPanel.tsx). A slot for the same
+   * reason `locationsSlot` is one: it calls a Cloud Function and subscribes
+   * to a Firestore document, and this file stays free of both.
+   *
+   * Absent for anyone but the owner, so the section is not merely empty for
+   * other roles — it is not in the nav at all.
+   */
+  integrationsSlot?: React.ReactNode;
 }
 
-export const SettingsView: React.FC<Props> = ({ settings, onSave, canManage, role, appVersion = '1.0.0', backupSlot, loadBackupHistory, onDownloadBackup, confirmPaidBreakChange, workspaceId, locationsSlot }) => {
+export const SettingsView: React.FC<Props> = ({ settings, onSave, canManage, role, appVersion = '1.0.0', backupSlot, loadBackupHistory, onDownloadBackup, confirmPaidBreakChange, workspaceId, locationsSlot, integrationsSlot }) => {
   const isMobile = useIsMobile();
   const [active, setActive] = useState<SectionId>('general');
   const [draft, setDraft] = useState<AppSettings>(settings);
@@ -164,7 +174,9 @@ export const SettingsView: React.FC<Props> = ({ settings, onSave, canManage, rol
         <nav className={isMobile
           ? 'flex gap-2 overflow-x-auto -mx-3 px-3 pb-1 no-scrollbar'
           : 'w-56 shrink-0 space-y-1'}>
-          {SECTIONS.map(s => (
+          {/* Integrations is OWNER-ONLY and slot-driven: no slot, no entry,
+              rather than a section that opens on nothing. */}
+          {SECTIONS.filter(s => s.id !== 'integrations' || (role === 'owner' && !!integrationsSlot)).map(s => (
             <button key={s.id} onClick={() => setActive(s.id)}
               className={`flex items-center gap-2 rounded-lg text-sm font-medium transition-colors whitespace-nowrap ${
                 isMobile ? 'px-3 py-2 shrink-0' : 'w-full px-3 py-2'
@@ -202,6 +214,7 @@ export const SettingsView: React.FC<Props> = ({ settings, onSave, canManage, rol
             {active === 'reviews' && <ReviewsSection draft={draft} patch={patch} />}
             {active === 'dashboard' && <DashboardSection draft={draft} patch={patch} />}
             {active === 'appearance' && <AppearanceSection draft={draft} patch={patch} />}
+            {active === 'integrations' && role === 'owner' && integrationsSlot}
             {active === 'roles' && <RolesSection />}
             {active === 'data' && <DataSection draft={draft} patch={patch} backupSlot={backupSlot} loadBackupHistory={loadBackupHistory} onDownloadBackup={onDownloadBackup} />}
             {active === 'about' && <AboutSection appVersion={appVersion} role={role} />}

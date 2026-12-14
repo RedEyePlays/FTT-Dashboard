@@ -15,7 +15,13 @@ export type StorageType = 'SSD' | 'HDD';
 // External marketplaces an item might ALSO be listed on while in-store —
 // see domain/listing.ts (labels, warning/reminder logic) and
 // InventoryItem.listedPlatforms.
-export type ListingPlatform = 'bestbuy' | 'kijiji' | 'facebook' | 'ebay' | 'other';
+// 'shopify' is SET BY THE SERVER, not by a person ticking a box: the
+// inventory sync adds it to a unit it has listed and removes it when the
+// unit stops being eligible (functions/src/shopifySync.ts). It is in the
+// same list as the hand-ticked platforms on purpose — the till's
+// double-sell warning should name the shop's own website exactly as loudly
+// as it names eBay.
+export type ListingPlatform = 'bestbuy' | 'kijiji' | 'facebook' | 'ebay' | 'shopify' | 'other';
 
 // 'pending_repair' doubles as auto-inventory's "In Repair" (a device with an
 // open ticket under an auto_inventory batch — domain/autoInventory.ts) and
