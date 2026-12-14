@@ -1,5 +1,6 @@
 import { DeviceStatus, DeviceType, InventoryItem, ItemKind } from '../types';
 import { normalizeForLookup, sameIdentifier } from './identifierSearch';
+import { saleGrade } from './deviceSpecs';
 
 /**
  * IMPORTING A CSV MATCHES EXISTING ITEMS INSTEAD OF DUPLICATING THEM.
@@ -41,6 +42,16 @@ export interface ImportPlan {
   updates: number;
   creates: number;
   conflicts: number;
+  /**
+   * New device rows arriving with no usable grade.
+   *
+   * COUNTED AND SHOWN BEFORE THE IMPORT COMMITS, because a file of two
+   * hundred phones with a blank Condition column is a decision — the owner
+   * may want to fix the sheet rather than import two hundred units that will
+   * not reach the website. It is not an error and nothing is skipped; they
+   * import, and they are findable afterwards through the Ungraded filter.
+   */
+  ungraded: number;
 }
 
 /**
@@ -133,7 +144,20 @@ export const planImport = (rows: ImportRow[], inventory: InventoryItem[]): Impor
     updates: outcomes.filter(o => o.kind === 'update').length,
     creates: outcomes.filter(o => o.kind === 'create').length,
     conflicts: outcomes.filter(o => o.kind === 'conflict').length,
+    ungraded: outcomes.filter(o => o.kind === 'create' && isUngradedRow(o.row)).length,
   };
+};
+
+/**
+ * Columns only an accessory has — the same giveaway `importedKind` uses, so a
+ * sheet of cables is not reported as two hundred ungraded phones.
+ */
+const ACCESSORY_ONLY = ['quantity', 'costPerUnit', 'sellingPrice', 'lowStockThreshold', 'category'];
+
+const isUngradedRow = (row: ImportRow): boolean => {
+  if (row.kind === 'accessory') return false;
+  if (!row.kind && ACCESSORY_ONLY.some(k => k in row)) return false;
+  return saleGrade(row.condition) == null;
 };
 
 /* ---------------- Applying a row to an existing item ---------------- */
@@ -188,7 +212,14 @@ export const newImportedItem = (row: ImportRow, kind: ItemKind, id: string, sku:
     soldTo: row.soldTo || '', salePrice: num(row.salePrice), notes: row.notes || '',
     ...(kind === 'device' ? {
       deviceType: (row.deviceType as DeviceType) || 'Phone', brand: row.brand, model: row.model, storage: row.storage,
-      color: row.color, batteryHealth: row.batteryHealth, condition: row.condition || 'Good', purchaseSource: row.purchaseSource,
+      color: row.color, batteryHealth: row.batteryHealth,
+      // THROUGH `saleGrade`, not straight in, and NOT defaulted to 'Good'.
+      // A sheet saying "good" or "Like New" lands on the grade the shop
+      // actually sells under; a blank, a typo or a word that is no longer a
+      // grade imports UNGRADED rather than being quietly promoted to Good.
+      // The old default is the reason a large part of the shelf now carries a
+      // grade nobody assessed — see domain/deviceSpecs.ts's saleGrade.
+      condition: saleGrade(row.condition) ?? '', purchaseSource: row.purchaseSource,
       targetSalePrice: num(row.targetSalePrice), deviceStatus: (row.deviceStatus as DeviceStatus) || 'ready',
     } : {
       manufacturerBarcode: row.manufacturerBarcode, category: row.category, quantity: num(row.quantity),
@@ -203,6 +234,9 @@ export const describeImportPlan = (p: ImportPlan): string => {
     `${p.updates} to update`,
     `${p.creates} new`,
     ...(p.conflicts ? [`${p.conflicts} conflict${p.conflicts === 1 ? '' : 's'} (skipped)`] : []),
+    // Said plainly rather than left to be discovered: these import fine and
+    // then do not appear on the website until somebody grades them.
+    ...(p.ungraded ? [`${p.ungraded} ungraded`] : []),
   ];
   return bits.join(' · ');
 };

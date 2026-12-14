@@ -76,12 +76,21 @@ export { switchUser } from "./switchUser";
 // The dashboard is the source of truth for stock; this pushes it to the
 // website so a unit sold at the counter stops being for sale online.
 //
-// ONE-WAY, AND NOT SAFE TO PUBLISH YET. Orders do not come back, so a
-// Shopify sale is invisible here and the next inventory write puts the sold
-// unit back on sale. Products are created as DRAFT and SHOPIFY_SYNC defaults
-// to "off" for that reason — see src/shopifySync.ts's header before
-// publishing anything.
+// NOT SAFE TO PUBLISH UNTIL THE ORDER WEBHOOKS BELOW ARE REGISTERED. On its
+// own this is one-way: a Shopify sale is invisible here and the next
+// inventory write puts the sold unit back on sale. Products are created as
+// DRAFT and SHOPIFY_SYNC defaults to "off" for that reason — see
+// src/shopifySync.ts's header before publishing anything.
 export { shopifyInventorySync, shopifySyncAll } from "./shopifySync";
+
+// --- Shopify: orders come back ------------------------------------------
+//
+// The other half, and the half that makes publishing safe. A website order
+// reserves a SPECIFIC handset, so the next recount tells Shopify there is
+// one fewer; paying for it writes a sales transaction the P&L and the tax
+// report can see; cancelling releases it. HMAC-verified and idempotent —
+// see src/shopifyOrders.ts.
+export { shopifyOrdersWebhook, shopifyRegisterWebhooks } from "./shopifyOrders";
 
 // --- AI provider keys ---------------------------------------------------
 //

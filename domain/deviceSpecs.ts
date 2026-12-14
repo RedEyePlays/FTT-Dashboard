@@ -166,6 +166,106 @@ export const hasCondition = (t: DeviceType): boolean => t !== 'Laptop';
  */
 export const DEVICE_CONDITIONS: string[] = ['New', 'Like New', 'Excellent', 'Good', 'Fair', 'For Parts'];
 
+/* ---------------- Sale grades ---------------- */
+
+/**
+ * THE GRADES THE SHOP ACTUALLY SELLS ON.
+ *
+ * `DEVICE_CONDITIONS` above is kept, unchanged, because repair intake uses it
+ * (components/RepairsView.tsx) to describe a customer's own device arriving
+ * on the bench — a different question with a different answer, and one where
+ * "Like New" is a reasonable thing for a customer to say.
+ *
+ * THIS list is what a unit is SOLD as, and it is deliberately shorter by one.
+ * "Like New" and "Excellent" were two names for the same phone, so two
+ * members of staff grading the same handset produced two different listings —
+ * and on Shopify, where the grade is a variant option, two different
+ * VARIANTS of the same model. One name, one variant, one price.
+ *
+ * NEW MEANS SEALED. Not "looks new", not "unused": a phone out of its box has
+ * been activated and is not new, whatever it looks like.
+ */
+export const SALE_GRADES = ['New', 'Excellent', 'Good', 'Fair', 'For Parts'] as const;
+export type SaleGrade = typeof SALE_GRADES[number];
+
+/**
+ * ONE LINE PER GRADE, in the words somebody can check against the handset in
+ * their hand.
+ *
+ * "Excellent" is an opinion; "no visible marks at arm's length" is a test two
+ * people can apply and agree on. That is the whole point of writing these
+ * down: the grade was unreliable because nobody had said what it meant, not
+ * because staff were careless.
+ */
+export const GRADE_GUIDE: Record<SaleGrade, string> = {
+  New: 'Sealed, never activated',
+  Excellent: 'No visible marks at arm’s length',
+  Good: 'Light scratches, no dents or cracks',
+  Fair: 'Visible wear, small dents or deep scratches, fully working',
+  'For Parts': 'Not fully working, sold as-is',
+};
+
+/**
+ * Old spellings that mean one of the grades above.
+ *
+ * ONLY A READ-TIME MAP. Nothing rewrites a stored `condition`: a record says
+ * what somebody typed, and quietly editing thousands of rows to match a list
+ * drawn up afterwards would destroy the only evidence of what was actually
+ * assessed. So "Like New" keeps being "Like New" on the record and is READ as
+ * Excellent everywhere a grade is used.
+ */
+const GRADE_ALIASES: Record<string, SaleGrade> = {
+  'like new': 'Excellent',
+};
+
+/**
+ * The sale grade of a stored condition, or `null` for UNGRADED.
+ *
+ * Null is a real answer and not a failure: until this change the form seeded
+ * "Good" on an untouched record, so a large part of the shelf carries a grade
+ * nobody ever looked at the phone to decide. Ungraded says exactly that, and
+ * it is why nothing here guesses — an unknown word is ungraded, not a
+ * best-effort match to the nearest grade.
+ *
+ * Case- and space-insensitive, because an imported spreadsheet says "good"
+ * and a dropdown says "Good" and they are the same phone.
+ */
+export const saleGrade = (condition: unknown): SaleGrade | null => {
+  const raw = typeof condition === 'string' ? condition.trim().toLowerCase() : '';
+  if (!raw) return null;
+  if (GRADE_ALIASES[raw]) return GRADE_ALIASES[raw];
+  return SALE_GRADES.find(g => g.toLowerCase() === raw) ?? null;
+};
+
+/**
+ * Which devices must be graded before they can be offered for sale.
+ *
+ * Phones and tablets, matching exactly what the Shopify sync will list
+ * (`SYNCABLE_DEVICE_TYPES`) — a grade is a promise to a buyer, and the only
+ * devices this shop makes that promise about in a listing are these two. A
+ * laptop has no condition field at all (`hasCondition`), and a console or a
+ * watch is sold across a counter where the customer is holding it.
+ */
+export const gradeRequiredForSale = (t: DeviceType): boolean => t === 'Phone' || t === 'Tablet';
+
+/**
+ * A device that needs a grade and has not got one.
+ *
+ * HERE RATHER THAN IN components/InventoryView.tsx, where the filter that
+ * uses it lives, because the Settings panel counts these too — and that view
+ * is lazy-loaded, so importing the predicate from it would drag the whole
+ * inventory grid into the main bundle to answer one number.
+ */
+export const isUngradedForSale = (
+  item: Pick<InventoryItem, 'kind' | 'deviceType' | 'condition'>,
+): boolean =>
+  item.kind !== 'accessory'
+  && gradeRequiredForSale(effectiveDeviceType(item))
+  && saleGrade(item.condition) == null;
+
+/** The Inventory status-filter value that shows exactly those. */
+export const UNGRADED_FILTER = 'flag:ungraded';
+
 /**
  * With no brand or model, `item` is the ONLY identity a laptop has — so it is
  * the one thing the form insists on. A phone can still be saved on an IMEI

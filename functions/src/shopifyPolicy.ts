@@ -1,4 +1,4 @@
-import { conditionWords, isShowroomEligible } from "./showroomPolicy";
+import { SaleGrade, conditionWords, isShowroomEligible, saleGrade } from "./showroomPolicy";
 
 /**
  * WHAT GOES TO SHOPIFY, AND IN WHAT SHAPE.
@@ -85,7 +85,34 @@ export function isSyncable(item: Record<string, unknown>): boolean {
   if (!isShowroomEligible(item)) return false;
   if (!(SYNCABLE_DEVICE_TYPES as readonly string[]).includes(str(item.deviceType))) return false;
   if (!str(item.brand) || !str(item.model)) return false;
-  return !!str(item.storage) && !!str(item.color) && !!str(item.condition);
+  if (!str(item.storage) || !str(item.color)) return false;
+  return listableGrade(item.condition) != null;
+}
+
+/**
+ * THE GRADE A UNIT MAY BE LISTED UNDER, or null for "do not list".
+ *
+ * Two kinds of unit fail this, for two different reasons:
+ *
+ *   • UNGRADED. Until recently the item form seeded "Good" on an untouched
+ *     record, so a stored grade was not evidence anybody had looked at the
+ *     phone. The fix for new records is a blank default; the fix for the
+ *     website is this — an ungraded unit is not advertised, because the grade
+ *     is the single biggest thing a buyer is relying on and a listing that
+ *     says "Good" because a form field defaulted is not a description, it is
+ *     a guess with a price on it.
+ *
+ *   • FOR PARTS. A unit that is not fully working, sold as-is, is a
+ *     conversation — what exactly is wrong with it, and what are you going to
+ *     do with it. It is not something to post to a storefront where the whole
+ *     transaction happens without anybody speaking.
+ *
+ * Filling the grade in puts the unit on the site at the next write, exactly
+ * as filling in a colour does.
+ */
+export function listableGrade(condition: unknown): SaleGrade | null {
+  const grade = saleGrade(condition);
+  return grade && grade !== "For Parts" ? grade : null;
 }
 
 /* ---------------- Grouping ---------------- */
@@ -102,7 +129,14 @@ export function isSyncable(item: Record<string, unknown>): boolean {
  * produce a half-formed key.
  */
 export function groupKey(item: Record<string, unknown>): string | undefined {
-  const parts = [item.brand, item.model, item.storage, item.color, item.condition].map(normalize);
+  // THE GRADE, NOT THE RAW CONDITION. "Like New" and "Excellent" are two
+  // names for the same phone, so keying on the stored text put them in two
+  // Shopify variants at two prices — the shop apparently selling two
+  // different things it cannot tell apart. An ungraded or For Parts unit has
+  // no listable grade and therefore no group at all.
+  const grade = listableGrade(item.condition);
+  if (!grade) return undefined;
+  const parts = [item.brand, item.model, item.storage, item.color, grade].map(normalize);
   if (parts.some(p => !p)) return undefined;
   if (!(SYNCABLE_DEVICE_TYPES as readonly string[]).includes(str(item.deviceType))) return undefined;
   return parts.join("|");
@@ -235,13 +269,33 @@ export const WARRANTY_LINE = "Covered by our 3-month shop warranty.";
  */
 export function describeGroup(group: Record<string, unknown>[]): string {
   const lines: string[] = [];
-  const words = conditionWords(group[0]?.condition);
+  // THE GRADE'S WORDS, read through `listableGrade` rather than off the
+  // record, so a unit stored as "Like New" describes itself as Excellent —
+  // the same name the variant is sold under. A description that called it
+  // something the option did not would read as two different phones.
+  const words = conditionWords(listableGrade(group[0]?.condition) ?? "");
   if (words) lines.push(words);
   const battery = batteryRange(group);
   if (battery) lines.push(battery);
   lines.push(WARRANTY_LINE);
+  lines.push(GRADE_PROMISE);
   return lines.join(" · ");
 }
+
+/**
+ * THE HONEST SENTENCE ABOUT GROUPING.
+ *
+ * One Shopify product holds several physical handsets, and the photograph is
+ * of one of them. A buyer who is not told that reasonably believes they are
+ * buying the phone in the picture, down to the scratch in the corner — and
+ * the first time they are not, the shop has a return and a review about it.
+ *
+ * It is a cost of grouping rather than a problem with it: the grade is the
+ * promise, and the promise is kept. Saying so up front is what makes the
+ * grade mean something.
+ */
+export const GRADE_PROMISE =
+  "You receive a unit in the grade you select, not the exact one pictured.";
 
 /**
  * The image for the group: a REAL photo of any unit in it, falling back to a
@@ -252,17 +306,46 @@ export function describeGroup(group: Record<string, unknown>[]): string {
  * and it is why a real photo wins: a picture of the actual shelf beats a
  * manufacturer render even when it is of the sibling handset.
  */
-export function groupImageUrl(group: Record<string, unknown>[]): string | undefined {
+export interface GroupImage {
+  url: string;
+  /**
+   * The attribution the photo's licence requires, when it is a stock one.
+   *
+   * ABSENT ON A REAL PHOTO, and that absence is load-bearing rather than an
+   * omission: the shop took the picture, so there is nobody to credit, and a
+   * credit line on it would be a false claim about who owns it.
+   */
+  credit?: string;
+}
+
+/**
+ * The image for the group: a REAL photo of any unit in it, falling back to a
+ * stock one — mirroring domain/devicePhotos.ts's mainPhoto, so the website
+ * shows what the shop's own screens show.
+ *
+ * THE CREDIT TRAVELS WITH THE URL, and that is the point of returning an
+ * object rather than a string. The stock photos come from Wikimedia Commons
+ * under CC-BY and CC-BY-SA, which require attribution; domain/devicePhotos.ts
+ * stores it on the photo for exactly that reason, and the first version of
+ * this function dropped it on the floor on the way out of the building. A
+ * licence breach is not a cosmetic bug.
+ */
+export function groupImage(group: Record<string, unknown>[]): GroupImage | undefined {
   const photosOf = (i: Record<string, unknown>) =>
     (Array.isArray(i.photos) ? (i.photos as Record<string, unknown>[]) : []);
   for (const item of group) {
     for (const p of photosOf(item)) {
-      if (str(p.kind) === "real" && str(p.url)) return str(p.url);
+      // A real photo of the actual shelf beats a manufacturer render even
+      // when it is of the sibling handset — and carries no credit, because
+      // the shop took it.
+      if (str(p.kind) === "real" && str(p.url)) return { url: str(p.url) };
     }
   }
   for (const item of group) {
     for (const p of photosOf(item)) {
-      if (str(p.url)) return str(p.url);
+      if (!str(p.url)) continue;
+      const credit = str(p.credit);
+      return credit ? { url: str(p.url), credit } : { url: str(p.url) };
     }
   }
   return undefined;
@@ -299,7 +382,12 @@ export interface ShopifyProductPayload {
   vendor: string;
   productOptions: { name: string; values: { name: string }[] }[];
   variants: ShopifyVariantPayload[];
-  imageUrl?: string;
+  /**
+   * The product image and, for a stock photo, the attribution its licence
+   * requires. An OBJECT rather than a bare URL so the credit cannot be
+   * separated from the picture it belongs to on the way to Shopify.
+   */
+  image?: GroupImage;
 }
 
 /**
@@ -354,7 +442,10 @@ export function buildProductPayload(
       optionValues: [
         { optionName: "Storage", name: str(group[0].storage) },
         { optionName: "Color", name: str(group[0].color) },
-        { optionName: "Condition", name: str(group[0].condition) },
+        // THE GRADE, not the stored text — see `groupKey`. A unit saved as
+        // "Like New" shows as Excellent, in the same variant as every other
+        // Excellent one.
+        { optionName: "Condition", name: String(listableGrade(group[0].condition) ?? "") },
       ],
       price: price.toFixed(2),
       onHand: group.length,
@@ -378,9 +469,15 @@ export function buildProductPayload(
   };
 
   const title = productTitle(eligible[0]);
+  const image = groupImage(eligible);
   const parts = [
     `${title} — refurbished and tested at FlipThatTech.`,
     WARRANTY_LINE,
+    GRADE_PROMISE,
+    // THE CREDIT, ON THE PAGE AND NOT ONLY IN THE ALT TEXT. Alt text is for
+    // screen readers and is routinely stripped; the licences on these photos
+    // ask for attribution where the image is used, which is the page.
+    ...(image?.credit ? [`Photo credit: ${image.credit}`] : []),
   ];
   const payload: ShopifyProductPayload = {
     handle,
@@ -391,8 +488,7 @@ export function buildProductPayload(
     productOptions: OPTION_NAMES.map(name => ({ name, values: valuesFor(name) })),
     variants,
   };
-  const image = groupImageUrl(eligible);
-  if (image) payload.imageUrl = image;
+  if (image) payload.image = image;
   return payload;
 }
 

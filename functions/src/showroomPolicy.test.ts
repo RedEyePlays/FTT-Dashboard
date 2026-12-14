@@ -158,8 +158,13 @@ test("AN ITEM WITH NO PHOTO STILL APPEARS", () => {
 // --- Condition ---------------------------------------------------------------
 
 test("condition is PLAIN WORDS, never a grade code", () => {
-  assert.equal(conditionWords("Like New"), "Like new — no marks");
-  assert.equal(conditionWords("Good"), "Good — light scratches");
+  // 'Like New' KEEPS ITS KEY and now says what Excellent says: it is no
+  // longer offered when grading a unit for sale, but stored records carry
+  // it, and a kiosk that showed them nothing would be worse than one that
+  // describes them under the grade they are actually sold at.
+  assert.equal(conditionWords("Like New"), conditionWords("Excellent"));
+  assert.equal(conditionWords("Excellent"), "Excellent — no visible marks at arm’s length");
+  assert.equal(conditionWords("Good"), "Good — light scratches, no dents or cracks");
   assert.equal(conditionWords("For Parts"), "Sold as-is, for parts");
   // An unrecognised grade says nothing rather than showing the raw value.
   assert.equal(conditionWords("Mint-ish"), undefined);

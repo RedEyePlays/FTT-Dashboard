@@ -56,6 +56,13 @@ export const COLLECTIONS = [
   // out on a quote from any till, which a transient selection could not do.
   // It holds NO money: no price, no revenue, no sold flag. See domain/offers.ts.
   'offers',
+  // WEBSITE ORDERS WITH NOTHING LEFT TO FILL THEM (domain/alerts.ts). The
+  // only STORED alert in the app: every other one is recomputed from live
+  // data, but this one records that a unit was NOT found — and a unit that
+  // is not there leaves nothing behind to recompute from. Written only by
+  // functions/src/shopifyOrders.ts; the client's single write is marking one
+  // resolved.
+  'shopifyOrderAlerts',
   // The kiosk punch roster. Deliberately NOT in functions/src/backups.ts's
   // COLLECTIONS: it is a derived mirror of users/{uid} (rebuilt by the
   // syncKioskStaff trigger), and it holds PIN hashes, which have no business

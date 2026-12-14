@@ -16,7 +16,8 @@ import { LISTING_PLATFORMS } from '../domain/listing';
 import { findDuplicateDevice } from '../domain/autoInventory';
 import {
   effectiveDeviceType, hasPhoneFields, hasLaptopFields, hasBrandModel, hasCondition,
-  requiresItemName, STORAGE_TYPES, strandedFields, screenSizeWarning, DEVICE_CONDITIONS,
+  requiresItemName, STORAGE_TYPES, strandedFields, screenSizeWarning,
+  GRADE_GUIDE, SALE_GRADES, SaleGrade, gradeRequiredForSale, saleGrade,
 } from '../domain/deviceSpecs';
 import { locationName } from '../domain/locations';
 import { isInTransit, transitLabel } from '../domain/transfers';
@@ -102,8 +103,12 @@ const DEVICE_STATUSES: { value: DeviceStatus; label: string }[] = [
   { value: 'sold', label: 'Sold' },
   { value: 'returned', label: 'Returned' },
 ];
-// The one list, beside the rule about which devices have a condition at all.
-const CONDITIONS = DEVICE_CONDITIONS;
+// THE SALE GRADES, not DEVICE_CONDITIONS. This form records what a unit is
+// SOLD as; the repair intake form still uses the longer list to describe a
+// customer's own device arriving on the bench. "Like New" is gone from here
+// because it and "Excellent" were two names for one phone — and on Shopify,
+// two variants of one model at two prices.
+const CONDITIONS: readonly string[] = SALE_GRADES;
 
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const today = () => todayISO();
@@ -163,11 +168,19 @@ export const ItemFormModal: React.FC<Props> = ({ initial, initialKind, initialDe
     id: uid(), kind: initialKind ?? 'device', sku: '', manufacturerBarcode: '',
     date: today(), item: '', imei: '', boughtFrom: '', purchaseCost: 0, repairCost: 0,
     soldDate: '', soldTo: '', salePrice: 0, notes: '',
-    // The TAB's type, not a hardcoded 'Phone'. A laptop also starts with no
-    // Condition: it does not have one (domain/deviceSpecs.ts's hasCondition),
-    // so seeding 'Good' would store a field the form never shows.
+    // The TAB's type, not a hardcoded 'Phone'.
+    //
+    // NO GRADE AT ALL, FOR ANY TYPE. This used to seed 'Good' on everything
+    // but a laptop, which meant an untouched form saved a grade nobody had
+    // looked at the phone to decide — and left no way afterwards to tell a
+    // real "Good" from a defaulted one. That is why this PR cannot safely
+    // convert existing stock: the damage is already done to it, and the only
+    // fix is somebody re-checking. Starting blank is how it stops getting
+    // worse. (A laptop has no Condition field at all — hasCondition — so it
+    // was already blank, and the type-specific branch is gone with the
+    // default rather than kept as two identical arms.)
     deviceType: initialDeviceType ?? 'Phone', brand: '', model: '', storage: '', color: '', carrier: '',
-    batteryHealth: '', condition: (initialDeviceType === 'Laptop' ? '' : 'Good'),
+    batteryHealth: '', condition: '',
     purchaseSource: '', targetSalePrice: 0,
     deviceStatus: 'ready', quantity: 1, costPerUnit: 0, sellingPrice: 0, lowStockThreshold: 3,
   });
@@ -287,7 +300,29 @@ export const ItemFormModal: React.FC<Props> = ({ initial, initialKind, initialDe
   const hasIdentity = kind === 'device'
     ? (requiresItemName(deviceType) ? !!(f.item || '').trim() : !!(f.item || f.brand || f.model || f.imei))
     : !!f.item;
-  const canSave = hasIdentity && !duplicate && !saving;
+
+  /**
+   * A PHONE OR TABLET CANNOT BE MARKED READY FOR SALE UNGRADED.
+   *
+   * The same shape as the laptop's name rule above: a record that is missing
+   * the one thing its buyer relies on is refused rather than saved and
+   * quietly wrong. The grade is the single biggest claim a listing makes, and
+   * `ready` is the status that puts a unit on the shop floor, the kiosk and
+   * the website.
+   *
+   * IT BLOCKS ONLY `ready`. Taking a phone in, bench-testing it, waiting on a
+   * part — all of that is real work on a device nobody has graded yet, and a
+   * form that refused to record it would simply be worked around. Pending
+   * Purchase and Pending Repair save ungraded, which is the honest state.
+   */
+  const gradeMissing = kind === 'device'
+    && gradeRequiredForSale(deviceType)
+    && f.deviceStatus === 'ready'
+    && saleGrade(f.condition) == null;
+
+  const gradeGuide = GRADE_GUIDE[saleGrade(f.condition) as SaleGrade];
+
+  const canSave = hasIdentity && !gradeMissing && !duplicate && !saving;
 
   // Text/date fields go straight through; number fields parse to a number.
   const setText = (k: keyof InventoryItem) => (v: string) => set(k, v as any);
@@ -444,9 +479,32 @@ export const ItemFormModal: React.FC<Props> = ({ initial, initialKind, initialDe
                 {hasCondition(deviceType) && (
                   <div>
                     <label className={lbl}>Condition</label>
-                    <select className={inp} value={f.condition} onChange={e => set('condition', e.target.value)}>
+                    {/* THE GRADE, read through `saleGrade`, so a record
+                        stored as "Like New" shows as Excellent. The stored
+                        value is NOT rewritten — it says what somebody
+                        assessed — but a legacy record must not open looking
+                        ungraded, or every "Like New" phone on the shelf
+                        would suddenly refuse to save as ready. */}
+                    <select className={inp} value={saleGrade(f.condition) ?? ''} onChange={e => set('condition', e.target.value)}>
+                      {/* AN EXPLICIT "not chosen yet". Without it the first
+                          grade in the list is what a blank record shows, and
+                          the form is back to answering a question nobody
+                          asked it — which is how the shelf filled up with
+                          defaulted "Good" in the first place. */}
+                      <option value="">Select grade…</option>
                       {CONDITIONS.map(c => <option key={c} value={c}>{c}</option>)}
                     </select>
+                    {/* WHAT THE GRADE MEANS, under the grade. Two members of
+                        staff cannot agree on "Excellent"; they can both check
+                        "no visible marks at arm's length" against the handset
+                        in front of them. */}
+                    {gradeGuide && <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{gradeGuide}</p>}
+                    {gradeMissing && (
+                      <p className="mt-1 flex items-start gap-1.5 text-xs font-medium text-amber-600 dark:text-amber-400">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-px" />
+                        <span>Pick a grade to mark this ready for sale. Save it as Pending if you haven’t checked it yet.</span>
+                      </p>
+                    )}
                   </div>
                 )}
                 <div>

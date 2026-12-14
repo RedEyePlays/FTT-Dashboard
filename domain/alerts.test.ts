@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   isLowStockAccessory, isOverdueRepair, isAwaitingPickup, buildAlerts,
   isAgingDevice, deviceAgeDays, AGING_INVENTORY_DAYS,
-  READY_PICKUP_STALE_DAYS, DAY_MS,
+  READY_PICKUP_STALE_DAYS, DAY_MS, ShopifyOrderAlert,
 } from './alerts';
 import { InventoryItem, Repair, RepairStatus } from '../types';
 
@@ -159,5 +159,54 @@ describe('buildAlerts', () => {
     const inv = [device({ id: 'd', item: 'Pixel', date: iso(NOW - 20 * DAY_MS), deviceStatus: 'ready' })];
     expect(buildAlerts({ inventory: inv, repairs: [], now: NOW, agingDays: 14 }).some(a => a.kind === 'aging_inventory')).toBe(true);
     expect(buildAlerts({ inventory: inv, repairs: [], now: NOW, agingDays: 30 }).some(a => a.kind === 'aging_inventory')).toBe(false);
+  });
+});
+
+describe('unfulfillable Shopify orders', () => {
+  const alert = (p: Partial<ShopifyOrderAlert> = {}): ShopifyOrderAlert => ({
+    id: 'shopify-unfulfillable-5550001-991',
+    orderId: '5550001',
+    orderName: '#1042',
+    description: 'iPhone 13',
+    shortBy: 1,
+    quantity: 1,
+    createdAt: NOW,
+    ...p,
+  });
+
+  it('renders as a warning that links to Inventory', () => {
+    const alerts = buildAlerts({ inventory: [], repairs: [], shopifyOrderAlerts: [alert()], now: NOW });
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatchObject({
+      kind: 'unfulfillable_shopify_order',
+      // A WARNING, not info: money has changed hands and a customer is
+      // waiting, which is not true of any other alert in this list.
+      severity: 'warning',
+      // Inventory, because that is where the owner looks for a substitute.
+      view: 'grid',
+    });
+  });
+
+  it('names the order and what is missing, so it can be acted on without opening anything', () => {
+    const [a] = buildAlerts({ inventory: [], repairs: [], shopifyOrderAlerts: [alert({ shortBy: 2 })], now: NOW });
+    expect(a.text).toContain('#1042');
+    expect(a.text).toContain('iPhone 13');
+    expect(a.text).toContain('2');
+  });
+
+  it('is deduplicable: the id is derived from the stored alert', () => {
+    const twice = buildAlerts({ inventory: [], repairs: [], shopifyOrderAlerts: [alert(), alert()], now: NOW });
+    expect(new Set(twice.map(a => a.id)).size).toBe(1);
+  });
+
+  it('a resolved alert is gone', () => {
+    const alerts = buildAlerts({
+      inventory: [], repairs: [], shopifyOrderAlerts: [alert({ resolvedAt: NOW })], now: NOW,
+    });
+    expect(alerts).toHaveLength(0);
+  });
+
+  it('is absent entirely when nothing is passed — every existing caller reads unchanged', () => {
+    expect(buildAlerts({ inventory: [], repairs: [], now: NOW })).toHaveLength(0);
   });
 });

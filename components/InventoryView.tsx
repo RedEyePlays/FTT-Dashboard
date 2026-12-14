@@ -39,7 +39,8 @@ import { ResponsiveDialog, EmptyState } from './responsive';
 import { InvSection, INV_SECTIONS } from '../domain/inventoryNav';
 import {
   inTab, tabKind, tabAddsType, tabNeedsTypePicker, effectiveDeviceType,
-  laptopSpecLine, OTHER_DEVICE_TYPES, hasLaptopFields, DEVICE_CONDITIONS,
+  laptopSpecLine, OTHER_DEVICE_TYPES, hasLaptopFields,
+  SALE_GRADES, UNGRADED_FILTER, gradeRequiredForSale, isUngradedForSale, saleGrade,
 } from '../domain/deviceSpecs';
 import { TransferModal } from './TransferModal';
 import { InTransitPanel } from './InTransitPanel';
@@ -71,6 +72,17 @@ interface Props {
   canViewCost?: boolean;    // owner/authorized — show purchase cost on mobile cards
   userId?: string;          // signed-in user's uid — scopes remembered filters so they never leak between accounts
   section: InvSection;              // active inventory section (URL-driven)
+  /**
+   * A filter to open on, overriding the remembered one, ONCE.
+   *
+   * Settings' Shopify panel links here to show the ungraded units it just
+   * counted, and a link that landed on the grid under whatever filter the
+   * user last left would simply not work. Applied on mount only — this
+   * component unmounts when the view changes, so arriving from that link is
+   * a fresh mount — and the user's own choice from then on is theirs again
+   * and is what gets remembered.
+   */
+  openWithStatusFilter?: string;
   onSelectSection: (s: InvSection) => void; // switch section (updates the route)
   onSave: (item: InventoryItem) => void;
   /** Photo uploads need the workspace and the acting user. */
@@ -213,8 +225,10 @@ const DateCell: React.FC<{ value?: string; onChange: (v: string) => void; classN
 };
 
 const DEVICE_TYPES: DeviceType[] = ['Phone', 'Tablet', 'Laptop', 'Console', 'Watch', 'Desktop PC', 'Other'];
-// The one list, beside the rule about which devices have a condition at all.
-const CONDITIONS = DEVICE_CONDITIONS;
+// THE SALE GRADES. The grid edits what a unit is SOLD as, so it offers the
+// same five the item form does — "Like New" is no longer one of them, and a
+// stored "Like New" renders as Excellent below rather than being rewritten.
+const CONDITIONS: string[] = [...SALE_GRADES];
 const STATUS_OPTS: { value: DeviceStatus; label: string }[] = [
   { value: 'pending_purchase', label: 'Pending Purchase' },
   { value: 'pending_repair', label: 'Pending Repair' },
@@ -228,10 +242,26 @@ const STATUS_OPTS: { value: DeviceStatus; label: string }[] = [
 // domain/alerts.ts's pendingRepairIssues).
 const FLAG_STALE_REPAIR = 'flag:stale_repair';
 const FLAG_ORPHANED_REPAIR = 'flag:orphan_repair';
+/**
+ * UNGRADED — the filter this PR exists to give the owner.
+ *
+ * Every phone and tablet on the shelf whose grade is blank or is a word that
+ * is no longer a grade. It is the review list: the old form seeded "Good" on
+ * an untouched record, so nothing can tell a real grade from a defaulted one
+ * and nothing should try — somebody has to look at the handsets. This is how
+ * they find the ones that at least admit they have not been looked at.
+ *
+ * A FILTER, NOT A WALL, like every other entry here: the units are all still
+ * in the grid, this just narrows to them.
+ */
+const FLAG_UNGRADED = UNGRADED_FILTER;
 const FLAG_OPTS: { value: string; label: string }[] = [
+  { value: FLAG_UNGRADED, label: 'Ungraded' },
   { value: FLAG_STALE_REPAIR, label: `In repair > ${PENDING_REPAIR_STALE_DAYS} days` },
   { value: FLAG_ORPHANED_REPAIR, label: 'In repair · no open ticket' },
 ];
+
+
 
 const STATUS_CELL: Record<DeviceStatus, string> = {
   pending_purchase: 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300',
@@ -263,6 +293,24 @@ const repairSkuTitle = (r: Repair): string => `In repair — ${r.repairNumber} �
 const LISTED_CELL = 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300';
 
 // Short labels for the compact in-table status pill (values are unchanged).
+/**
+ * A UNIT A WEBSITE ORDER HAS CLAIMED.
+ *
+ * GREEN, and deliberately not the blue of "listed elsewhere" or the orange
+ * of "in repair": those two say where a device COULD go, and this one says
+ * where it IS going. Somebody has paid, and the only useful thing the shelf
+ * can tell staff is which box to pull and what number to write on it.
+ *
+ * The order name is shown rather than hidden in a tooltip — unlike the
+ * listed-elsewhere icon, which names a site nobody has to type. "#1042" is
+ * the thing a packer copies onto the label, so it has to be readable without
+ * hovering, which also makes it readable on a phone where there is no hover
+ * at all.
+ */
+const SHOPIFY_ORDER_CELL = 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300';
+export const shopifyOrderChipLabel = (i: Pick<InventoryItem, 'shopifyOrderName'>): string =>
+  `Online order ${i.shopifyOrderName}`;
+
 const STATUS_SHORT: Record<DeviceStatus, string> = {
   pending_purchase: 'Purchase',
   pending_repair: 'Repair',
@@ -434,10 +482,33 @@ const SPEC_COLS = ['cpu', 'ram', 'storageType', 'screenSize', 'gpu'];
  */
 const STATUS_COL = 'deviceStatus';
 
+/**
+ * CONDITION IS NO LONGER HIDDEN BY DEFAULT, and that is most of why this
+ * change exists.
+ *
+ * It was hidden on every tab, which is how the shelf came to be full of
+ * records carrying a grade nobody ever looked at the phone to decide: the
+ * form seeded one and the grid never showed it, so there was nowhere the
+ * mistake could be noticed. Making grades real means putting them in front of
+ * somebody.
+ *
+ * NOT by touching `DEFAULT_HIDDEN` — see the trap above it. Removed from the
+ * per-tab lists instead, which is the branch a tab the owner has never
+ * customised actually takes.
+ *
+ * ONE THING THIS DELIBERATELY DOES NOT DO: second-guess a saved layout that
+ * hid Condition. A genuinely customised set (`legacyCustomised`) still wins
+ * and still hides it. But a saved set of exactly `['condition']` is
+ * INDISTINGUISHABLE from "has never touched a column" — the component writes
+ * the default to localStorage on mount, so after one visit every untouched
+ * browser holds that exact value. Honouring it would hide the column again
+ * for every existing owner, which is the opposite of the point. Laptops keeps
+ * it hidden, because a laptop has no Condition at all.
+ */
 const TAB_HIDDEN_DEFAULT: Partial<Record<InvSection, string[]>> = {
-  // PHONES: exactly today's layout. The five spec columns are new, so hiding
-  // them here is not a change to what anybody currently sees.
-  phones: [STATUS_COL, 'condition', ...SPEC_COLS],
+  // PHONES: today's layout, plus Condition now shown. The five spec columns
+  // are new, so hiding them here is not a change to what anybody sees.
+  phones: [STATUS_COL, ...SPEC_COLS],
   // LAPTOPS: the specs, and none of the phone fields.
   //
   // `batteryHealth` and `color` go because they are ALWAYS BLANK on a laptop —
@@ -455,16 +526,16 @@ const TAB_HIDDEN_DEFAULT: Partial<Record<InvSection, string[]>> = {
   // a PC simply leaves them blank. The laptop specs are hidden because four of
   // five of those kinds have no use for them; a desktop PC that does is one
   // toggle away, and a build's parts live on the build itself.
-  other: [STATUS_COL, 'condition', ...SPEC_COLS],
+  other: [STATUS_COL, ...SPEC_COLS],
   // SOLD spans every type, so it keeps a NEUTRAL set — today's columns. Any
   // type-specific guess here would be wrong for most of the rows in it.
-  sold: [STATUS_COL, 'condition', ...SPEC_COLS],
+  sold: [STATUS_COL, ...SPEC_COLS],
   // IN TRANSIT spans types for the same reason Sold does — a phone and a
   // laptop can be in the same car (multi-store stage 4) — so it takes the
   // same neutral set. Without an entry here it would fall through to the
   // legacy per-kind default, which no longer hides the spec columns now that
   // they are real, and the tab would show CPU and GPU on a list of phones.
-  intransit: [STATUS_COL, 'condition', ...SPEC_COLS],
+  intransit: [STATUS_COL, ...SPEC_COLS],
 };
 
 /**
@@ -569,7 +640,7 @@ const PhotoThumb: React.FC<{ item: InventoryItem; onClick: () => void }> = ({ it
   );
 };
 
-export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activity, auditLogs = [], canViewCost = false, userId, section, onSelectSection, onSave, workspaceId, currentUserId, onFindStockPhoto, deviceWarrantyDays, onUpdate, onDelete, onGenerateSku, previewSku, onSeed, repairs = [], customers, onCreateCustomer, onCreateRepair, onOpenRepair, notes, noteRole, onOpenNote, onSellSelection,
+export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activity, auditLogs = [], canViewCost = false, userId, section, onSelectSection, openWithStatusFilter, onSave, workspaceId, currentUserId, onFindStockPhoto, deviceWarrantyDays, onUpdate, onDelete, onGenerateSku, previewSku, onSeed, repairs = [], customers, onCreateCustomer, onCreateRepair, onOpenRepair, notes, noteRole, onOpenNote, onSellSelection,
   locations = [], transfers = [], me, activeLocationId = '',
   onSendTransfer, onReceiveTransfer, onCancelTransfer }) => {
   /* ===================================================================== *
@@ -711,6 +782,13 @@ export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activi
   }, [query]);
   const [sort, setSort] = useState<Sort | null>(null);
   const [statusFilter, setStatusFilter] = usePersistedFilter<string>('inv_status_filter', userId, 'all');
+  // See `openWithStatusFilter`. A ref, not a dependency: this must fire once
+  // on arrival and never fight the user afterwards.
+  const openedWith = useRef<string | undefined>(openWithStatusFilter);
+  useEffect(() => {
+    if (openedWith.current) { setStatusFilter(openedWith.current); openedWith.current = undefined; }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // The Sold tab's own type filter — Sold holds every sold device, so this is
   // how "which laptops did we sell" gets asked without splitting the tab.
   const [soldType, setSoldType] = usePersistedFilter<string>('inv_sold_type', userId, 'all');
@@ -857,7 +935,8 @@ export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activi
   // Transit tab needs. Two pipelines, one set of rules.
   const devicePipeline = (list: InventoryItem[]) => {
     let r = list.filter(i => kindOf(i) === 'device' && matchesQuery(i));
-    if (statusFilter === FLAG_STALE_REPAIR) r = r.filter(i => isStalePendingRepair(i, repairs, Date.now()));
+    if (statusFilter === FLAG_UNGRADED) r = r.filter(isUngradedForSale);
+    else if (statusFilter === FLAG_STALE_REPAIR) r = r.filter(i => isStalePendingRepair(i, repairs, Date.now()));
     else if (statusFilter === FLAG_ORPHANED_REPAIR) r = r.filter(i => isOrphanedPendingRepair(i, repairs));
     else if (statusFilter !== 'all') r = r.filter(i => i.deviceStatus === statusFilter);
     // Default order: oldest Date In first, so aging stock surfaces at the top and
@@ -2609,7 +2688,11 @@ const SheetRow: React.FC<RowProps> = ({
             // gives up the width, exactly as the SKU truncates for the
             // wrench icon. Unlisted devices render the bare input, byte
             // for byte what they rendered before.
-            (i.listedPlatforms?.length || 0) > 0 ? (
+            // The Shopify order chip rides on the SAME cell and for the same
+            // reason the listed-elsewhere icon does: the Status column is
+            // HIDDEN BY DEFAULT (see DEVICE_COLS), so a flag that lived there
+            // would be invisible to the person packing the box.
+            (i.listedPlatforms?.length || 0) > 0 || i.shopifyOrderName ? (
               <div className="flex items-center gap-1 pr-1">
                 <TextCell value={(i.item as any) ?? ''} title={computed}
                   placeholder={computed === '—' ? 'Item name' : computed}
@@ -2620,11 +2703,24 @@ const SheetRow: React.FC<RowProps> = ({
                     what the owner asked for: the flag should
                     take almost no width in the column, and
                     say "Best Buy" when you point at it. */}
-                <span title={listedElsewhereTitle(i.listedPlatforms)}
-                  aria-label={listedElsewhereTitle(i.listedPlatforms)}
-                  className={`shrink-0 inline-flex items-center p-0.5 rounded ${LISTED_CELL}`}>
-                  <Tag className="w-3 h-3 shrink-0" />
-                </span>
+                {(i.listedPlatforms?.length || 0) > 0 && (
+                  <span title={listedElsewhereTitle(i.listedPlatforms)}
+                    aria-label={listedElsewhereTitle(i.listedPlatforms)}
+                    className={`shrink-0 inline-flex items-center p-0.5 rounded ${LISTED_CELL}`}>
+                    <Tag className="w-3 h-3 shrink-0" />
+                  </span>
+                )}
+                {/* THE ORDER NUMBER IN WORDS, unlike the icon beside it. The
+                    listed-elsewhere flag names a site nobody has to type;
+                    "#1042" is what a packer writes on the label, so it is
+                    readable without hovering — which also makes it readable
+                    on a phone, where there is no hover at all. */}
+                {i.shopifyOrderName && (
+                  <span title={shopifyOrderChipLabel(i)} aria-label={shopifyOrderChipLabel(i)}
+                    className={`shrink-0 max-w-[12ch] truncate rounded px-1.5 py-0.5 text-[11px] font-semibold leading-tight ${SHOPIFY_ORDER_CELL}`}>
+                    {i.shopifyOrderName}
+                  </span>
+                )}
               </div>
             ) : (
               <TextCell value={(i.item as any) ?? ''} title={computed}
@@ -2644,6 +2740,28 @@ const SheetRow: React.FC<RowProps> = ({
                 <select value={(i.deviceStatus as any) ?? 'ready'} onChange={e => onUpdate(i.id, 'deviceStatus', e.target.value)}
                   className={`appearance-none cursor-pointer rounded px-2 py-0.5 text-[11px] font-semibold leading-tight outline-none focus:ring-2 focus:ring-indigo-500 ${STATUS_CELL[(i.deviceStatus as DeviceStatus) || 'ready']}`}>
                   {c.options!.map(o => <option key={o.value} value={o.value}>{STATUS_SHORT[o.value as DeviceStatus] ?? o.label}</option>)}
+                </select>
+              </div>
+            ) : c.key === 'condition' ? (
+              /*
+               * THE GRADE CELL, with two jobs the plain select below cannot do.
+               *
+               * UNGRADED IS SHOWN AS A STATE, in amber, not as an empty cell.
+               * An empty cell reads as "nothing to see"; this is the single
+               * most important thing on the row to fix, and it is what the
+               * Ungraded filter collects.
+               *
+               * A STORED 'Like New' READS AS Excellent. The record is not
+               * rewritten — it says what somebody assessed — but the grid
+               * shows the grade it is actually sold under, so the shelf, the
+               * kiosk and the website all say one thing.
+               */
+              <div className="px-2 py-1 flex items-center gap-1 min-w-0">
+                <select value={saleGrade(i.condition) ?? ''}
+                  onChange={e => onUpdate(i.id, 'condition', e.target.value)}
+                  className={`${cellBase} ${emph(c)} min-w-0 flex-1 ${saleGrade(i.condition) ? '' : 'text-amber-700 dark:text-amber-400 font-semibold'}`}>
+                  <option value="">Ungraded</option>
+                  {c.options!.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
                 </select>
               </div>
             ) : (
@@ -3043,6 +3161,15 @@ const InvCard: React.FC<{
                 <Tag className="w-3 h-3 shrink-0" />
               </span>
             )}
+            {/* The website order that claimed this handset. On a phone there
+                is no hover, so the order number is the chip's text — it is
+                what a packer writes on the box. */}
+            {isDevice && i.shopifyOrderName && (
+              <span aria-label={shopifyOrderChipLabel(i)}
+                className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${SHOPIFY_ORDER_CELL}`}>
+                {shopifyOrderChipLabel(i)}
+              </span>
+            )}
             {/* Devices no longer show a status badge here (status removed from the
                 device view); accessories still flag low stock. */}
             {!isDevice && (i.quantity ?? 0) <= (i.lowStockThreshold ?? 0) && <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300">Low · {i.quantity ?? 0}</span>}
@@ -3072,6 +3199,16 @@ const InvCard: React.FC<{
         </Row>
         {isDevice && i.imei && <Row label="IMEI / Serial"><span className="font-mono">{i.imei}</span></Row>}
         {isDevice && (i.storage || i.color) && <Row label="Storage / Color">{[i.storage, i.color].filter(Boolean).join(' · ') || '—'}</Row>}
+        {/* THE GRADE, on the card as well as the grid. The card has no
+            Condition column to un-hide, so without this a phone checked on a
+            handset is the one place the ungraded unit stays invisible. */}
+        {isDevice && gradeRequiredForSale(effectiveDeviceType(i)) && (
+          <Row label="Grade">
+            {saleGrade(i.condition)
+              ? saleGrade(i.condition)
+              : <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">Ungraded</span>}
+          </Row>
+        )}
         <Row label="Sale price"><span className="font-semibold">{money(salePriceOf(i))}</span></Row>
         {canViewCost && <Row label="Purchase cost">{money(costOf(i))}</Row>}
         <Row label="Date added">{i.date || '—'}</Row>
