@@ -263,6 +263,25 @@ export const isUngradedForSale = (
   && gradeRequiredForSale(effectiveDeviceType(item))
   && saleGrade(item.condition) == null;
 
+/**
+ * A unit somebody actually has to go and grade.
+ *
+ * UNGRADED **AND STILL ON THE SHELF**. `isUngradedForSale` alone counts
+ * every phone the shop has ever owned, so the Settings panel reported
+ * hundreds of units to review — almost all of them sold months ago, where
+ * the grade can no longer be checked and would change nothing if it could.
+ * A number nobody can act on is one people learn to ignore.
+ *
+ * Sold and returned are out; reserved and in-repair stay in, because the
+ * shop still owns those and will sell them.
+ */
+export const needsGrading = (
+  item: Pick<InventoryItem, 'kind' | 'deviceType' | 'condition' | 'soldDate' | 'deviceStatus'>,
+): boolean =>
+  isUngradedForSale(item)
+  && !isSoldDevice(item)
+  && item.deviceStatus !== 'returned';
+
 /** The Inventory status-filter value that shows exactly those. */
 export const UNGRADED_FILTER = 'flag:ungraded';
 

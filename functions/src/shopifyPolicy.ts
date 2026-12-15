@@ -1,4 +1,5 @@
-import { SaleGrade, conditionWords, isShowroomEligible, saleGrade } from "./showroomPolicy";
+import { SaleGrade, conditionWords, saleGrade } from "./showroomPolicy";
+import { InferredDevice, brandModelOf } from "./deviceName";
 
 /**
  * WHAT GOES TO SHOPIFY, AND IN WHAT SHAPE.
@@ -82,34 +83,69 @@ export const normalize = (v: unknown): string => str(v).toLowerCase().replace(/\
  * it on the site at the next write.
  */
 export function isSyncable(item: Record<string, unknown>): boolean {
-  if (!isShowroomEligible(item)) return false;
-  if (!(SYNCABLE_DEVICE_TYPES as readonly string[]).includes(str(item.deviceType))) return false;
-  if (!str(item.brand) || !str(item.model)) return false;
-  if (!str(item.storage) || !str(item.color)) return false;
-  return listableGrade(item.condition) != null;
+  return syncSkipReason(item) === null;
 }
 
 /**
- * THE GRADE A UNIT MAY BE LISTED UNDER, or null for "do not list".
+ * WHY THIS UNIT IS NOT ON THE WEBSITE — the whole rule, as one answer.
  *
- * Two kinds of unit fail this, for two different reasons:
+ * It used to be a boolean, and "0 products" was the only thing the owner
+ * ever saw. That is true and useless: it does not say whether the shelf is
+ * empty, the rules are wrong, or four hundred phones each failed a different
+ * check. Returning WHICH condition failed is what lets Settings count them
+ * and the Inventory row menu explain one device.
  *
- *   • UNGRADED. Until recently the item form seeded "Good" on an untouched
- *     record, so a stored grade was not evidence anybody had looked at the
- *     phone. The fix for new records is a blank default; the fix for the
- *     website is this — an ungraded unit is not advertised, because the grade
- *     is the single biggest thing a buyer is relying on and a listing that
- *     says "Good" because a form field defaulted is not a description, it is
- *     a guess with a price on it.
+ * THE ORDER IS FIXED AND IT MATTERS: a unit is counted once, under the first
+ * thing it fails, or a shelf where most phones are missing two fields adds
+ * up to more than the shelf. Mirrored in domain/shopifyEligibility.ts, held
+ * to the same fixtures by the tests on both sides.
  *
- *   • FOR PARTS. A unit that is not fully working, sold as-is, is a
- *     conversation — what exactly is wrong with it, and what are you going to
- *     do with it. It is not something to post to a storefront where the whole
- *     transaction happens without anybody speaking.
- *
- * Filling the grade in puts the unit on the site at the next write, exactly
- * as filling in a colour does.
+ * `isShowroomEligible` IS NO LONGER DELEGATED TO, and that is deliberate
+ * rather than drift. It answers a near-identical question for the counter
+ * kiosk, but it reads `deviceType` RAW — and a blank deviceType means Phone
+ * everywhere on the client (domain/deviceSpecs.ts's effectiveDeviceType), so
+ * every device added without touching the type picker failed its very first
+ * check and the sync listed nothing. Restating the conditions here, with
+ * each one named, is what makes the failure reportable at all.
  */
+export function syncSkipReason(item: Record<string, unknown>): SkipReason | null {
+  if (str(item.kind) === "accessory") return "accessory";
+  if (!(SYNCABLE_DEVICE_TYPES as readonly string[]).includes(deviceTypeOf(item))) return "wrong_type";
+
+  const status = str(item.deviceStatus);
+  if ((status && status !== "ready") || str(item.soldDate)) return "not_ready";
+  if (num(item.targetSalePrice) == null) return "no_price";
+  if (!str(item.storage)) return "no_storage";
+  if (!str(item.color)) return "no_colour";
+  if (!brandModelOf(item)) return "unknown_brand";
+
+  const grade = saleGrade(item.condition);
+  if (!grade) return "ungraded";
+  if (grade === "For Parts") return "for_parts";
+  return null;
+}
+
+export type SkipReason =
+  | "accessory" | "wrong_type" | "not_ready" | "no_price"
+  | "no_storage" | "no_colour" | "unknown_brand" | "ungraded" | "for_parts";
+
+/**
+ * A BLANK deviceType IS A PHONE, exactly as the client has always read it
+ * (domain/deviceSpecs.ts's effectiveDeviceType). This one line is most of
+ * why the sync listed nothing: the type picker is optional on the add form,
+ * so a large part of the shelf has no deviceType at all.
+ */
+export const deviceTypeOf = (item: Record<string, unknown>): string =>
+  str(item.deviceType) || "Phone";
+
+/**
+ * The brand and model to list this unit under — stored if recorded, else
+ * read out of the name (deviceName.ts). Undefined when neither works.
+ */
+export function deviceIdentity(item: Record<string, unknown>): InferredDevice | undefined {
+  return brandModelOf(item) ?? undefined;
+}
+
 export function listableGrade(condition: unknown): SaleGrade | null {
   const grade = saleGrade(condition);
   return grade && grade !== "For Parts" ? grade : null;
@@ -136,18 +172,26 @@ export function groupKey(item: Record<string, unknown>): string | undefined {
   // no listable grade and therefore no group at all.
   const grade = listableGrade(item.condition);
   if (!grade) return undefined;
-  const parts = [item.brand, item.model, item.storage, item.color, grade].map(normalize);
+  // THE INFERRED identity, not the raw fields — most records carry neither
+  // brand nor model, only a name (see deviceName.ts). Reading them the same
+  // way everywhere is what puts "iPhone 15 Pro" and "iPhone 15 Pro 128GB
+  // Blue" in one product instead of two.
+  const id = deviceIdentity(item);
+  if (!id) return undefined;
+  const parts = [id.brand, id.model, item.storage, item.color, grade].map(normalize);
   if (parts.some(p => !p)) return undefined;
-  if (!(SYNCABLE_DEVICE_TYPES as readonly string[]).includes(str(item.deviceType))) return undefined;
+  if (!(SYNCABLE_DEVICE_TYPES as readonly string[]).includes(deviceTypeOf(item))) return undefined;
   return parts.join("|");
 }
 
 /** brand|model — which PRODUCT a key belongs to. Variants share it. */
 export function productKey(item: Record<string, unknown>): string | undefined {
-  const brand = normalize(item.brand);
-  const model = normalize(item.model);
+  const id = deviceIdentity(item);
+  if (!id) return undefined;
+  const brand = normalize(id.brand);
+  const model = normalize(id.model);
   if (!brand || !model) return undefined;
-  if (!(SYNCABLE_DEVICE_TYPES as readonly string[]).includes(str(item.deviceType))) return undefined;
+  if (!(SYNCABLE_DEVICE_TYPES as readonly string[]).includes(deviceTypeOf(item))) return undefined;
   return `${brand}|${model}`;
 }
 
@@ -175,7 +219,11 @@ export function productHandle(item: Record<string, unknown>): string | undefined
 
 /** "iPhone 13" — the product title, in the shop's own words for the model. */
 export function productTitle(item: Record<string, unknown>): string {
-  return [str(item.brand), str(item.model)].filter(Boolean).join(" ");
+  const id = deviceIdentity(item);
+  // "Apple iPhone 15 Pro". The brand leads because a customer searching a
+  // marketplace types it, and the model is already canonically spelled
+  // (deviceName.ts) so one model is one title.
+  return id ? `${id.brand} ${id.model}` : str(item.item);
 }
 
 /**
@@ -483,8 +531,8 @@ export function buildProductPayload(
     handle,
     title,
     descriptionHtml: parts.map(p => `<p>${escapeHtml(p)}</p>`).join(""),
-    productType: str(eligible[0].deviceType),
-    vendor: str(eligible[0].brand),
+    productType: deviceTypeOf(eligible[0]),
+    vendor: deviceIdentity(eligible[0])?.brand ?? str(eligible[0].brand),
     productOptions: OPTION_NAMES.map(name => ({ name, values: valuesFor(name) })),
     variants,
   };

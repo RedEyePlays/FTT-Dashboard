@@ -133,7 +133,8 @@ import {
   cancelPendingMove, setCatchUpTreatment, foldAllowed, FOLD_SIGNED_OFF_MESSAGE, pendingMoveFor,
 } from './domain/payGroups';
 import { buildAlerts } from './domain/alerts';
-import { UNGRADED_FILTER, isUngradedForSale } from './domain/deviceSpecs';
+import { UNGRADED_FILTER, needsGrading } from './domain/deviceSpecs';
+import { shopifySkipBreakdown } from './domain/shopifyEligibility';
 import { changedSettingsSections } from './domain/audit';
 import { settlementDrawerEffect, dropOffAcceptDrawerEffect } from './domain/dropoffs';
 import { InvSection, DEFAULT_INV_SECTION, invPath, parseInvPath } from './domain/inventoryNav';
@@ -737,7 +738,17 @@ const App: React.FC = () => {
    * inventory already is, and a panel that grew its own copy of the shelf to
    * answer one number would be a second place for the shelf to be wrong.
    */
-  const ungradedDevices = useMemo(() => data.filter(isUngradedForSale).length, [data]);
+  const ungradedDevices = useMemo(() => data.filter(needsGrading).length, [data]);
+
+  /**
+   * Why each phone and tablet is or is not on the website.
+   *
+   * Computed here for the same reason the ungraded count is: the inventory
+   * is already in memory, and a Settings panel that grew its own copy of the
+   * shelf to answer one question would be a second place for the shelf to be
+   * wrong. Owner-only in practice — the panel is the only reader.
+   */
+  const shopifySkips = useMemo(() => shopifySkipBreakdown(data), [data]);
 
   // The Shopify panel's "Review them in Inventory" link. Held here because
   // InventoryView unmounts on every view change, so the filter has to arrive
@@ -4642,6 +4653,7 @@ const App: React.FC = () => {
                        the owner would see a product count under their shelf
                        with nothing to go on. */
                     ungradedCount={ungradedDevices}
+                    skips={shopifySkips}
                     onReviewUngraded={() => { setInvStatusFilter(UNGRADED_FILTER); goInventory('phones'); }}
                   />
                 : undefined}

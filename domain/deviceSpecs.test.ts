@@ -6,7 +6,7 @@ import {
   hasPhoneFields, hasLaptopFields, hasBrandModel, hasCondition, requiresItemName,
   laptopSpecLine, strandedFields, LAPTOP_SPEC_FIELDS,
   laptopPrintSpecs, printsLaptopLayout, storageRamSlot,
-  GRADE_GUIDE, SALE_GRADES, gradeRequiredForSale, isUngradedForSale, saleGrade,
+  GRADE_GUIDE, SALE_GRADES, gradeRequiredForSale, isUngradedForSale, needsGrading, saleGrade,
   normalizeScreenSize, screenSizeWarning, LAPTOP_SCREEN_MIN_IN, LAPTOP_SCREEN_MAX_IN,
 } from './deviceSpecs';
 import { INV_SECTIONS } from './inventoryNav';
@@ -627,5 +627,54 @@ describe('who has to be graded', () => {
     // A laptop and an accessory are never on it.
     expect(isUngradedForSale(dev({ deviceType: 'Laptop', condition: '' }))).toBe(false);
     expect(isUngradedForSale({ kind: 'accessory', condition: '' } as InventoryItem)).toBe(false);
+  });
+});
+
+
+describe('needsGrading — the units somebody must actually go and grade', () => {
+  const dev = (p: Partial<InventoryItem>) =>
+    ({ kind: 'device', deviceType: 'Phone', condition: '', soldDate: '', ...p } as InventoryItem);
+
+  it('is an ungraded phone still on the shelf', () => {
+    expect(needsGrading(dev({ deviceStatus: 'ready' }))).toBe(true);
+  });
+
+  it('EXCLUDES SOLD STOCK, which is the whole point of it', () => {
+    // `isUngradedForSale` alone counts every phone the shop has ever owned,
+    // so Settings reported hundreds to review — almost all sold months ago,
+    // where the grade can no longer be checked and would change nothing if
+    // it could. A number nobody can act on is one people learn to ignore.
+    expect(needsGrading(dev({ deviceStatus: 'sold', soldDate: '2026-01-01' }))).toBe(false);
+    expect(needsGrading(dev({ soldDate: '2026-01-01' }))).toBe(false);
+    expect(needsGrading(dev({ deviceStatus: 'returned' }))).toBe(false);
+  });
+
+  it('but KEEPS stock the shop still owns and will sell', () => {
+    // A phone on the bench or held on a layaway still has to be graded
+    // before it can go back on the shelf.
+    expect(needsGrading(dev({ deviceStatus: 'pending_repair' }))).toBe(true);
+    expect(needsGrading(dev({ deviceStatus: 'reserved' }))).toBe(true);
+  });
+
+  it('and is never true for something already graded', () => {
+    expect(needsGrading(dev({ deviceStatus: 'ready', condition: 'Good' }))).toBe(false);
+    // 'Like New' IS graded — it reads as Excellent.
+    expect(needsGrading(dev({ deviceStatus: 'ready', condition: 'Like New' }))).toBe(false);
+  });
+
+  it('or for a laptop or an accessory', () => {
+    expect(needsGrading(dev({ deviceType: 'Laptop', deviceStatus: 'ready' }))).toBe(false);
+    expect(needsGrading({ kind: 'accessory', condition: '' } as InventoryItem)).toBe(false);
+  });
+
+  it('is a SUBSET of isUngradedForSale, never wider', () => {
+    const rows = [
+      dev({ deviceStatus: 'ready' }), dev({ deviceStatus: 'sold', soldDate: '2026-01-01' }),
+      dev({ deviceStatus: 'returned' }), dev({ deviceStatus: 'ready', condition: 'Good' }),
+      dev({ deviceType: 'Laptop' }),
+    ];
+    for (const r of rows) {
+      if (needsGrading(r)) expect(isUngradedForSale(r)).toBe(true);
+    }
   });
 });

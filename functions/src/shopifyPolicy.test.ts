@@ -7,7 +7,7 @@ import { FORBIDDEN_ITEM_FIELDS } from "./showroomPolicy";
 import {
   DEBOUNCE_MS, OPTION_NAMES, SHOPIFY_API_VERSION, SYNCABLE_DEVICE_TYPES,
   ShopifyProductPayload, backoffMs, batteryRange, buildProductPayload, describeGroup,
-  groupImage, groupKey, inventoryQuantitiesInput, isSyncable, keysToRecompute, normalize,
+  groupImage, groupKey, productKey, syncSkipReason, inventoryQuantitiesInput, isSyncable, keysToRecompute, normalize,
   payloadHash, productHandle, productKeysToRecompute, shouldSkipSync, syncEnabled,
   variantPrice, variantSku,
 } from "./shopifyPolicy";
@@ -100,10 +100,29 @@ test("a different storage, colour or condition is a different variant", () => {
 });
 
 test("groupKey is undefined for anything that cannot be grouped", () => {
-  for (const over of [{ brand: "" }, { model: "  " }, { storage: "" }, { color: "" }, { condition: "" }]) {
+  for (const over of [{ storage: "" }, { color: "" }, { condition: "" }]) {
     assert.equal(groupKey(stored(over)), undefined, JSON.stringify(over));
   }
   assert.equal(groupKey(stored({ deviceType: "Laptop" })), undefined);
+});
+
+test("A BLANK brand AND model NO LONGER BLOCK GROUPING — the name carries them", () => {
+  // This is the bug the whole change is for. Almost no record has brand or
+  // model filled in; a device is added by typing "iPhone 15 Pro 128GB Blue"
+  // into the name, which is the right amount of work at a counter. The sync
+  // required both fields and listed nothing, with no error to look at.
+  const named = stored({ brand: "", model: "  ", item: "iPhone 13" });
+  assert.equal(groupKey(named), groupKey(stored()));
+  assert.equal(productKey(named), "apple|iphone 13");
+});
+
+test("but a name nothing can be read out of IS still ungroupable", () => {
+  // "Moto G" is a real phone the shop may well have. Inventing "Motorola"
+  // from it would put a product on a public site under a manufacturer's name
+  // on the strength of a regex, so it stays off and is reported instead.
+  const unknown = stored({ brand: "", model: "", item: "Moto G" });
+  assert.equal(groupKey(unknown), undefined);
+  assert.equal(syncSkipReason(unknown), "unknown_brand");
 });
 
 test("THE HANDLE IS STABLE — it moves for nothing that stops being true", () => {
