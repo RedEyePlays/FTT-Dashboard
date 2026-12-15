@@ -252,6 +252,80 @@
     {
       "name": "Samsung",
       "expect": null
+    },
+    {
+      "name": "iPhone 13 Unlocked",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone 13"
+      }
+    },
+    {
+      "name": "iPhone 13 Locked",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone 13"
+      }
+    },
+    {
+      "name": "iPhone 12 Rogers 128GB",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone 12"
+      }
+    },
+    {
+      "name": "iPhone 11 Bell",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone 11"
+      }
+    },
+    {
+      "name": "Galaxy S23 Telus Black",
+      "expect": {
+        "brand": "Samsung",
+        "model": "Galaxy S23"
+      }
+    },
+    {
+      "name": "Pixel 7 Freedom",
+      "expect": {
+        "brand": "Google",
+        "model": "Pixel 7"
+      }
+    },
+    {
+      "name": "iPhone XR Fido 64GB Coral",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone XR"
+      }
+    },
+    {
+      "name": "Galaxy A54 Koodo",
+      "expect": {
+        "brand": "Samsung",
+        "model": "Galaxy A54"
+      }
+    },
+    {
+      "name": "iPhone SE Virgin",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone SE"
+      }
+    },
+    {
+      "name": "iphone 14 pro max unlocked 256gb space grey",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone 14 Pro Max"
+      }
+    },
+    {
+      "name": "Unlocked",
+      "expect": null
     }
   ],
   "_grouping_comment": [
@@ -274,6 +348,12 @@
     [
       "Pixel 8 Pro",
       "pixel 8 pro 256GB Obsidian"
+    ],
+    [
+      "iPhone 13",
+      "iPhone 13 Unlocked",
+      "iphone 13 rogers 128GB",
+      "iPhone 13 Locked Bell"
     ]
   ],
   "_items_comment": [

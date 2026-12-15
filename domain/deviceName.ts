@@ -72,11 +72,32 @@ const GRADE_WORDS = [
   'good', 'fair', 'used', 'new',
 ];
 
+/**
+ * Carriers and lock state.
+ *
+ * "iPhone 13 Unlocked" and "iPhone 13" are the same phone on the same shelf,
+ * and left in the model they are two Shopify products — the split this whole
+ * module exists to prevent. The lock state is a real fact about the handset,
+ * but it is not part of what the thing IS, and the shop records it in
+ * `carrier` where it belongs.
+ *
+ * "Unlocked" IS LISTED SEPARATELY FROM "locked" on purpose. A `\blocked\b`
+ * alternative does not match the tail of "unlocked" — the `l` is preceded by
+ * a word character, so there is no boundary there — which is correct, but it
+ * is the kind of correct that looks like a bug six months from now. Both
+ * spellings, written out.
+ */
+const CARRIER_WORDS = [
+  'unlocked', 'locked',
+  'rogers', 'bell', 'telus', 'freedom', 'fido', 'koodo', 'virgin',
+];
+
 const phrase = (words: string[]): RegExp =>
   new RegExp(`\\b(?:${[...words].sort((a, b) => b.length - a.length).join('|')})\\b`, 'gi');
 
 const COLOURS = phrase(COLOUR_WORDS);
 const GRADES = phrase(GRADE_WORDS);
+const CARRIERS = phrase(CARRIER_WORDS);
 
 /* ---------------- Who made it ---------------- */
 
@@ -158,6 +179,7 @@ export function inferBrandModel(name: unknown): InferredDevice | null {
     .replace(STORAGE, ' ')
     .replace(COLOURS, ' ')
     .replace(GRADES, ' ')
+    .replace(CARRIERS, ' ')
     // Punctuation between words is noise: "iPhone 13 - Blue" and
     // "iPhone 13, Blue" are the same phone. A hyphen INSIDE a token is kept
     // where it carries meaning, which is why this only takes separators.

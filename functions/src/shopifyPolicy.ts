@@ -1,4 +1,4 @@
-import { SaleGrade, conditionWords, saleGrade } from "./showroomPolicy";
+import { SaleGrade, conditionWords, effectiveDeviceType, saleGrade } from "./showroomPolicy";
 import { InferredDevice, brandModelOf } from "./deviceName";
 
 /**
@@ -135,8 +135,7 @@ export type SkipReason =
  * why the sync listed nothing: the type picker is optional on the add form,
  * so a large part of the shelf has no deviceType at all.
  */
-export const deviceTypeOf = (item: Record<string, unknown>): string =>
-  str(item.deviceType) || "Phone";
+export const deviceTypeOf = effectiveDeviceType;
 
 /**
  * The brand and model to list this unit under — stored if recorded, else
