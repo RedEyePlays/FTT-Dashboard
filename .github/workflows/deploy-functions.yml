@@ -52,9 +52,22 @@ jobs:
       # gitignored (functions/.gitignore) and written fresh here — it is never
       # committed, and this step must never be changed to print it.
       #
-      # None of these five are secrets: a public store domain, a client id
-      # that is half of a credential pair, a warehouse id and a workspace id.
-      # The two real secrets live in Secret Manager and are handled below.
+      # None of these are secrets: a public store domain, a client id that is
+      # half of a credential pair, a warehouse id, a workspace id and two AI
+      # routing flags. The two real secrets live in Secret Manager and are
+      # handled below.
+      #
+      # AI_PROVIDER AND AI_FALLBACK ARE HERE EVEN THOUGH index.ts GIVES THEM
+      # DEFAULTS ("claude" and "on"), and the values written here are those
+      # same defaults, so nothing about how the app behaves changes. The first
+      # real run died on:
+      #
+      #   In non-interactive mode but have no value for the following
+      #   environment variables: AI_PROVIDER, AI_FALLBACK
+      #
+      # A declared default in the source was not enough to satisfy the deploy.
+      # Rather than argue with it, every param gets a value here — and the
+      # step below makes that a rule instead of a thing somebody remembers.
       - name: Write functions/.env
         env:
           # Through the environment rather than interpolated into the script
@@ -71,6 +84,8 @@ jobs:
           SHOPIFY_LOCATION_ID=gid://shopify/Location/83827884256
           SHOPIFY_WORKSPACE_ID=QhB7mhwkeqdIbXYPRcn3c9CwzIr2
           SHOPIFY_SYNC=on
+          AI_PROVIDER=claude
+          AI_FALLBACK=on
           EOF
           printf 'SHOPIFY_WEBHOOK_URL=%s\n' "${SHOPIFY_WEBHOOK_URL:-}" >> functions/.env
           if [ -n "${SHOPIFY_WEBHOOK_URL:-}" ]; then
@@ -78,6 +93,56 @@ jobs:
           else
             echo "SHOPIFY_WEBHOOK_URL is EMPTY — expected on the first run (see the summary at the end)."
           fi
+
+      # EVERY DECLARED PARAM HAS A VALUE — CHECKED, NOT REMEMBERED.
+      #
+      # The failure this prevents is a bad one to hit from a button: the
+      # deploy gets as far as resolving params, finds one it has no value
+      # for, and in non-interactive mode stops dead. Nothing has gone wrong
+      # with the code; somebody added a `defineString` months ago and the
+      # .env above was never told. The error names the variable but not where
+      # it should go, and the run is already minutes deep.
+      #
+      # So the source is the authority: every defineString / defineInt /
+      # defineBoolean in functions/src must appear in functions/.env, and if
+      # one does not this step says WHICH and stops.
+      #
+      # BEFORE THE SECRET STEPS ON PURPOSE. Failing here leaves Secret
+      # Manager untouched; failing after would leave secrets half-rewritten
+      # for a deploy that never happened.
+      #
+      # defineSecret is deliberately NOT checked — a secret's value lives in
+      # Secret Manager, and requiring it in a .env file would be asking for
+      # it to be written somewhere it must never be.
+      - name: Check every param has a value
+        run: |
+          set -uo pipefail
+          # Two stages rather than one clever regex: find the call, then pull
+          # the SHOUTING_NAME out of it. That sidesteps having to match a
+          # quote character inside a quoted shell string, which is where the
+          # first draft of this broke. Test files are excluded — a fixture
+          # naming a param is not a declaration the deploy will resolve.
+          NAMES="$(grep -rhoE 'define(String|Int|Boolean)\([^,)]*' functions/src \
+                     --include=*.ts --exclude=*.test.ts \
+                   | grep -oE '[A-Z][A-Z0-9_]*[A-Z0-9]' | sort -u)"
+          if [ -z "$NAMES" ]; then
+            echo "Found no params to check — the grep pattern has probably gone stale." >&2
+            exit 1
+          fi
+          MISSING=""
+          for n in $NAMES; do
+            grep -qE "^${n}=" functions/.env || MISSING="$MISSING $n"
+          done
+          if [ -n "$MISSING" ]; then
+            echo "::error::Declared in functions/src but missing from functions/.env:$MISSING"
+            echo
+            echo "Add a line for each to the 'Write functions/.env' step above, then run again."
+            echo "Without it the deploy stops part-way with 'In non-interactive mode but have"
+            echo "no value for the following environment variables'."
+            exit 1
+          fi
+          echo "All params have a value:"
+          for n in $NAMES; do echo "  - $n"; done
 
       # THE TWO SECRET MANAGER SECRETS, SEEDED BEFORE THE DEPLOY TOUCHES THEM.
       #
