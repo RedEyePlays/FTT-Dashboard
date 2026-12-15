@@ -130,9 +130,26 @@ export const CATEGORY_ORDER = ['Phones', 'Laptops', 'Gaming PCs', 'Tablets'];
  * sold devices are gone too — a customer pointing at something already spoken
  * for is a conversation nobody wants.
  */
+/**
+ * A BLANK deviceType IS A PHONE, exactly as the client reads it
+ * (domain/deviceSpecs.ts's effectiveDeviceType).
+ *
+ * The type picker is OPTIONAL on the add form, so a large part of the shelf
+ * has no deviceType at all — and this file was reading the raw field. Every
+ * one of those devices was invisible on the counter tablet, which is a
+ * customer being told the shop has nothing when it has a shelf full.
+ *
+ * It is used in BOTH places the type is read. Fixing only the eligibility
+ * check would be worse than leaving it: the device would pass, then get no
+ * category in `toShowroomDevice` and be dropped anyway — eligible, and still
+ * never shown.
+ */
+export const effectiveDeviceType = (item: Record<string, unknown>): string =>
+  str(item.deviceType) || 'Phone';
+
 export function isShowroomEligible(item: Record<string, unknown>): boolean {
   if (str(item.kind) === 'accessory') return false;
-  if (!SHOWN_TYPES[str(item.deviceType)]) return false;
+  if (!SHOWN_TYPES[effectiveDeviceType(item)]) return false;
   const status = str(item.deviceStatus);
   if (status && status !== 'ready') return false;     // reserved, sold, pending
   if (str(item.soldDate)) return false;
@@ -228,7 +245,7 @@ export function toShowroomDevice(
   warrantyDays: number,
 ): ShowroomItem | null {
   const price = pos(item.targetSalePrice);
-  const category = SHOWN_TYPES[str(item.deviceType)];
+  const category = SHOWN_TYPES[effectiveDeviceType(item)];
   if (price == null || !category) return null;
 
   const title = [str(item.brand), str(item.model)].filter(Boolean).join(' ')

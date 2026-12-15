@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   CATEGORY_ORDER, FORBIDDEN_ITEM_FIELDS, SHOWROOM_ITEM_KEYS, SHOWROOM_PHOTO_KEYS,
   SHOWROOM_REPAIR_KEYS, SHOWROOM_TRADEIN_KEYS, ShowroomItem, conditionWords,
-  groupByCategory, isShowroomEligible, sortItems, toShowroomBuild, toShowroomDevice,
+  effectiveDeviceType, groupByCategory, isShowroomEligible, sortItems, toShowroomBuild, toShowroomDevice,
   toShowroomRepair, toShowroomTradeIn,
 } from "./showroomPolicy";
 
@@ -255,4 +255,37 @@ test("a trade-in range the wrong way round is corrected, not shown backwards", (
 test("an inactive or incomplete trade-in row is dropped", () => {
   assert.equal(toShowroomTradeIn({ deviceModel: "M", condition: "Good", lowPrice: 1, highPrice: 2, active: false }), null);
   assert.equal(toShowroomTradeIn({ deviceModel: "M", condition: "", lowPrice: 1, highPrice: 2 }), null);
+});
+
+/* ===================================================================== *
+ * A DEVICE WITH NO TYPE RECORDED
+ * ===================================================================== */
+
+test("A BLANK deviceType IS A PHONE on the tablet, as it is everywhere else", () => {
+  // The type picker is OPTIONAL on the add form, so a large part of the
+  // shelf has no deviceType at all. This file read the raw field, so every
+  // one of those devices was invisible on the counter tablet — a customer
+  // being told the shop has nothing when it has a shelf full.
+  assert.equal(effectiveDeviceType({}), "Phone");
+  assert.equal(effectiveDeviceType({ deviceType: "" }), "Phone");
+  assert.equal(effectiveDeviceType({ deviceType: "   " }), "Phone");
+  assert.equal(effectiveDeviceType({ deviceType: "Tablet" }), "Tablet");
+});
+
+test("such a device is eligible AND gets a category", () => {
+  // Both reads matter. Fixing only the eligibility check would be worse
+  // than leaving it alone: the device would pass, then get no category here
+  // and be dropped anyway — eligible, and still never shown.
+  const untyped = stored({ deviceType: "" });
+  assert.equal(isShowroomEligible(untyped), true);
+  const shown = toShowroomDevice(untyped, 90);
+  assert.ok(shown, "eligible but not rendered — the half-fix");
+  assert.equal(shown!.category, "Phones");
+});
+
+test("and a type that is genuinely not shown is still not shown", () => {
+  // The fix must not turn every unknown type into a phone.
+  assert.equal(isShowroomEligible(stored({ deviceType: "Watch" })), false);
+  assert.equal(isShowroomEligible(stored({ deviceType: "Console" })), false);
+  assert.equal(isShowroomEligible(stored({ kind: "accessory", deviceType: "" })), false);
 });

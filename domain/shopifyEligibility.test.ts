@@ -1,0 +1,149 @@
+import { describe, it, expect } from 'vitest';
+import { InventoryItem } from '../types';
+import {
+  SKIP_FIX, SKIP_LABEL, SKIP_ORDER, SkipReason,
+  describeSkips, isShopifyListable, shopifySkipBreakdown, shopifySkipReason,
+} from './shopifyEligibility';
+import fixtures from './deviceName.fixtures.json';
+
+/**
+ * WHY A UNIT IS NOT ON THE WEBSITE.
+ *
+ * The sync listed nothing and said nothing. "0 products" does not say
+ * whether the shelf is empty, the rules are wrong, or four hundred phones
+ * each failed a different check — so the owner's only move was to guess.
+ *
+ * The item fixtures live in deviceName.fixtures.json because the functions
+ * copy of these rules is tested against the same ones.
+ */
+
+interface ItemCase { why: string; item: Record<string, unknown>; expect: SkipReason | null }
+const items = (fixtures as { items: ItemCase[] }).items;
+const asItem = (o: Record<string, unknown>) => o as unknown as InventoryItem;
+
+describe('shopifySkipReason', () => {
+  it.each(items.map(c => [c.why, c.item, c.expect] as const))(
+    '%s → %j',
+    (_why, item, want) => {
+      expect(shopifySkipReason(asItem(item))).toBe(want);
+    },
+  );
+
+  it('and the fixtures exercise every reason there is', () => {
+    // Otherwise a reason could be added, never tested, and quietly wrong.
+    const seen = new Set(items.map(c => c.expect).filter(Boolean));
+    expect(seen).toEqual(new Set(SKIP_ORDER));
+  });
+});
+
+describe('THE REPORTED UNIT — FTT-000828', () => {
+  // iPhone 15 Pro, Good, 128GB, Blue, $650. No deviceType, no brand, no
+  // model: the shape most of the shelf is in, and the one that used to be
+  // silently skipped.
+  const ftt828 = asItem({
+    id: 'i828', sku: 'FTT-000828', kind: 'device', item: 'iPhone 15 Pro',
+    storage: '128GB', color: 'Blue', condition: 'Good', targetSalePrice: 650,
+    deviceStatus: 'ready', soldDate: '',
+  });
+
+  it('is listable', () => {
+    expect(shopifySkipReason(ftt828)).toBeNull();
+    expect(isShopifyListable(ftt828)).toBe(true);
+  });
+
+  it('because a blank deviceType is a Phone, as it is everywhere else', () => {
+    // This single read is most of "0 products": the type picker is optional
+    // on the add form, so much of the shelf has no deviceType at all, and
+    // the sync was the one place reading the raw field.
+    expect(shopifySkipReason(asItem({ ...ftt828, deviceType: '' }))).toBeNull();
+    expect(shopifySkipReason(asItem({ ...ftt828, deviceType: undefined }))).toBeNull();
+  });
+});
+
+describe('one unit, one reason', () => {
+  it('is counted under the FIRST thing it fails, not all of them', () => {
+    // A unit missing four fields counted four times makes the breakdown add
+    // up to more than the shelf, and sends somebody chasing one phone twice.
+    const broken = asItem({
+      kind: 'device', item: 'iPhone 13', deviceStatus: 'pending_repair',
+      targetSalePrice: 0, storage: '', color: '', condition: '',
+    });
+    expect(shopifySkipReason(broken)).toBe('not_ready');
+  });
+
+  it('and fixing that one reveals the next, which is the honest order', () => {
+    const base = { kind: 'device', item: 'iPhone 13', deviceStatus: 'pending_repair', targetSalePrice: 0, storage: '', color: '', condition: '' };
+    expect(shopifySkipReason(asItem({ ...base, deviceStatus: 'ready' }))).toBe('no_price');
+    expect(shopifySkipReason(asItem({ ...base, deviceStatus: 'ready', targetSalePrice: 650 }))).toBe('no_storage');
+    expect(shopifySkipReason(asItem({ ...base, deviceStatus: 'ready', targetSalePrice: 650, storage: '128GB' }))).toBe('no_colour');
+    expect(shopifySkipReason(asItem({ ...base, deviceStatus: 'ready', targetSalePrice: 650, storage: '128GB', color: 'Blue' }))).toBe('ungraded');
+    expect(shopifySkipReason(asItem({ ...base, deviceStatus: 'ready', targetSalePrice: 650, storage: '128GB', color: 'Blue', condition: 'Good' }))).toBeNull();
+  });
+});
+
+describe('the breakdown the owner sees', () => {
+  const dev = (p: Record<string, unknown>) => asItem({
+    kind: 'device', item: 'iPhone 13', storage: '128GB', color: 'Blue',
+    condition: 'Good', targetSalePrice: 650, deviceStatus: 'ready', ...p,
+  });
+
+  const shelf = [
+    dev({ id: 'ok1' }), dev({ id: 'ok2' }),
+    dev({ id: 'a', deviceStatus: 'pending_repair' }),
+    dev({ id: 'b', deviceStatus: 'pending_repair' }),
+    dev({ id: 'c', targetSalePrice: 0 }),
+    dev({ id: 'd', color: '' }),
+    dev({ id: 'e', condition: '' }),
+    dev({ id: 'f', condition: 'For Parts' }),
+    dev({ id: 'g', item: 'Moto G' }),
+    dev({ id: 'h', storage: '' }),
+    // Neither of these is a candidate at all.
+    dev({ id: 'lap', deviceType: 'Laptop' }),
+    asItem({ id: 'acc', kind: 'accessory', item: 'Cable' }),
+  ];
+
+  it('counts each reason once and adds up to the candidates', () => {
+    const b = shopifySkipBreakdown(shelf);
+    expect(b.candidates).toBe(10);          // the laptop and the cable are out
+    expect(b.listed).toBe(2);
+    expect(b.counts).toEqual({
+      not_ready: 2, no_price: 1, no_storage: 1, no_colour: 1,
+      unknown_brand: 1, ungraded: 1, for_parts: 1,
+    });
+    const skipped = Object.values(b.counts).reduce((s, n) => s + (n ?? 0), 0);
+    expect(b.listed + skipped).toBe(b.candidates);
+  });
+
+  it('LEAVES LAPTOPS AND ACCESSORIES OUT rather than counting them', () => {
+    // "412 not a phone or tablet" next to "3 ungraded" buries the number
+    // that can be acted on under one that never changes.
+    const b = shopifySkipBreakdown(shelf);
+    expect(b.counts.wrong_type).toBeUndefined();
+    expect(b.counts.accessory).toBeUndefined();
+  });
+
+  it('reads in a fixed order with the zeroes left out', () => {
+    expect(describeSkips(shopifySkipBreakdown([dev({ id: 'x', condition: '' }), dev({ id: 'y', deviceStatus: 'sold', soldDate: '2026-01-01' })])))
+      .toBe('1 not ready · 1 ungraded');
+  });
+
+  it('says nothing at all when nothing is skipped', () => {
+    expect(describeSkips(shopifySkipBreakdown([dev({ id: 'x' })]))).toBe('');
+  });
+
+  it('an empty shelf is not a crash', () => {
+    const b = shopifySkipBreakdown([]);
+    expect(b).toEqual({ candidates: 0, listed: 0, counts: {} });
+  });
+});
+
+describe('every reason can be shown and acted on', () => {
+  it('has a label and a fix', () => {
+    // A count with no sentence telling somebody what to do about it is a
+    // number, not help.
+    for (const r of SKIP_ORDER) {
+      expect(SKIP_LABEL[r]).toBeTruthy();
+      expect(SKIP_FIX[r].length).toBeGreaterThan(20);
+    }
+  });
+});

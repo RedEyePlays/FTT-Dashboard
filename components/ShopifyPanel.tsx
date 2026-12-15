@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle2, Loader2, RefreshCw, ShoppingBag, Webhook }
 import {
   ShopifyRegisterResult, ShopifySyncAllResult, shopifyRegisterWebhooks, shopifySyncAll,
 } from '../services/shopifyFunctions';
+import { SKIP_LABEL, SKIP_ORDER, SkipBreakdown } from '../domain/shopifyEligibility';
 
 /**
  * SHOPIFY — STOCK OUT, ORDERS BACK.
@@ -64,9 +65,19 @@ export const ShopifyPanel: React.FC<{
   ungradedCount?: number;
   /** Opens Inventory on the Ungraded filter. Absent hides the link. */
   onReviewUngraded?: () => void;
+  /**
+   * The shelf, broken down by WHY each phone or tablet is not listed.
+   *
+   * THE NUMBER THIS CARD EXISTED WITHOUT. "0 products synced" is true and
+   * useless — it does not say whether the shelf is empty, the rules are
+   * wrong, or four hundred phones each failed a different check, and the
+   * owner's only move was to guess. Computed in App, where the inventory
+   * already is; this panel should not grow its own copy of the shelf.
+   */
+  skips?: SkipBreakdown;
 }> = ({
   meta, onSyncAll = shopifySyncAll, onRegisterWebhooks = shopifyRegisterWebhooks,
-  ungradedCount = 0, onReviewUngraded,
+  ungradedCount = 0, onReviewUngraded, skips,
 }) => {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<ShopifySyncAllResult | null>(null);
@@ -240,6 +251,33 @@ export const ShopifyPanel: React.FC<{
           <p className="text-xs text-slate-400 break-all">Shopify will post to <code>{hookResult.callbackUrl}</code></p>
         )}
       </div>
+
+      {/* WHAT WOULD GO UP, AND WHY THE REST WOULD NOT.
+          Listed first because it answers the question somebody opens this
+          card with — "it says 0, what is wrong" — and every line of it is
+          something they can fix today. */}
+      {skips && skips.candidates > 0 && (
+        <div className="rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 text-sm">
+          <p className="font-medium text-slate-800 dark:text-slate-100">
+            {skips.listed} of {skips.candidates} phone{skips.candidates === 1 ? '' : 's'} and tablet{skips.candidates === 1 ? '' : 's'} would be listed
+          </p>
+          {skips.listed < skips.candidates ? (
+            <ul className="mt-1.5 space-y-0.5">
+              {SKIP_ORDER.filter(r => (skips.counts[r] ?? 0) > 0).map(r => (
+                <li key={r} className="flex items-baseline gap-2 text-slate-600 dark:text-slate-300">
+                  <span className="font-mono text-xs tabular-nums w-8 text-right shrink-0">{skips.counts[r]}</span>
+                  <span>{SKIP_LABEL[r]}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-0.5 text-slate-500 dark:text-slate-400">Nothing is being skipped.</p>
+          )}
+          <p className="mt-1.5 text-xs text-slate-400">
+            Laptops, desktop PCs and accessories are not counted — they are never synced.
+          </p>
+        </div>
+      )}
 
       {/* UNGRADED STOCK, ABOVE THE FOOTNOTE because it is the one number
           here the owner can act on today. */}

@@ -236,3 +236,54 @@ describe('what it tells the owner is NOT synced', () => {
     v.unmount();
   });
 });
+
+describe('why the website is short', () => {
+  // "0 products synced" is true and useless: it does not say whether the
+  // shelf is empty, the rules are wrong, or four hundred phones each failed
+  // a different check. This block is the answer.
+  const skips = {
+    candidates: 10,
+    listed: 2,
+    counts: { not_ready: 2, no_price: 1, no_colour: 1, unknown_brand: 1, ungraded: 2, for_parts: 1 },
+  };
+
+  it('says how many WOULD be listed, out of how many could be', () => {
+    const v = mount(<ShopifyPanel onSyncAll={noop} onRegisterWebhooks={noHooks} skips={skips} />);
+    expect(v.text()).toContain('2 of 10 phones and tablets would be listed');
+    v.unmount();
+  });
+
+  it('and names every reason the rest are not', () => {
+    const v = mount(<ShopifyPanel onSyncAll={noop} onRegisterWebhooks={noHooks} skips={skips} />);
+    for (const label of ['not ready', 'no price', 'no colour', 'unknown brand', 'ungraded', 'For Parts']) {
+      expect(v.text()).toContain(label);
+    }
+    v.unmount();
+  });
+
+  it('leaves out a reason with nothing in it', () => {
+    const v = mount(<ShopifyPanel onSyncAll={noop} onRegisterWebhooks={noHooks} skips={skips} />);
+    expect(v.text()).not.toContain('no storage');
+    v.unmount();
+  });
+
+  it('says so plainly when nothing is being skipped', () => {
+    const v = mount(<ShopifyPanel onSyncAll={noop} onRegisterWebhooks={noHooks}
+      skips={{ candidates: 4, listed: 4, counts: {} }} />);
+    expect(v.text()).toContain('Nothing is being skipped');
+    v.unmount();
+  });
+
+  it('shows no block at all for a workspace with no phones', () => {
+    const v = mount(<ShopifyPanel onSyncAll={noop} onRegisterWebhooks={noHooks}
+      skips={{ candidates: 0, listed: 0, counts: {} }} />);
+    expect(v.text()).not.toContain('would be listed');
+    v.unmount();
+  });
+
+  it('explains that laptops are not in the count, so the figure is not alarming', () => {
+    const v = mount(<ShopifyPanel onSyncAll={noop} onRegisterWebhooks={noHooks} skips={skips} />);
+    expect(v.text()).toMatch(/not counted/);
+    v.unmount();
+  });
+});

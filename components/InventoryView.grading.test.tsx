@@ -168,3 +168,67 @@ describe('the Ungraded quick filter', () => {
     v.unmount();
   });
 });
+
+/**
+ * "WHY ISN'T THIS ON SHOPIFY?" — the one-device answer.
+ *
+ * The Settings panel counts the shelf; this is for the phone somebody is
+ * holding while a customer asks why they cannot find it on the website.
+ */
+describe('why a device is not on Shopify', () => {
+  const openMenuFor = (host: HTMLElement) => {
+    const btn = Array.from(host.querySelectorAll('button'))
+      .find(b => b.title === 'More actions')!;
+    act(() => { btn.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+  };
+  const clickWhy = (host: HTMLElement) => {
+    const entry = Array.from(host.querySelectorAll('button'))
+      .find(b => (b.textContent || '').includes('Why not on Shopify?'));
+    expect(entry).toBeTruthy();
+    act(() => { entry!.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+  };
+
+  const listable = device({
+    item: 'iPhone 15 Pro', storage: '128GB', color: 'Blue',
+    condition: 'Good', targetSalePrice: 650, deviceStatus: 'ready',
+  });
+
+  it('is offered on a device row', () => {
+    const v = mount(view({ inventory: [listable], section: 'phones' }));
+    openMenuFor(v.host);
+    expect(v.text()).toContain('Why not on Shopify?');
+    v.unmount();
+  });
+
+  it('names the reason and what to do about it', () => {
+    const v = mount(view({ inventory: [device({ ...listable, color: '' })], section: 'phones' }));
+    openMenuFor(v.host);
+    clickWhy(v.host);
+    expect(v.text()).toContain('Not listed — no colour');
+    expect(v.text()).toMatch(/Fill in the colour/);
+    v.unmount();
+  });
+
+  it('and says so when the device IS listed', () => {
+    // FTT-000828's shape: no deviceType, no brand, no model.
+    const v = mount(view({ inventory: [listable], section: 'phones' }));
+    openMenuFor(v.host);
+    clickWhy(v.host);
+    expect(v.text()).toContain('This one is listed');
+    v.unmount();
+  });
+
+  it('reports only the FIRST failure, matching the Settings count', () => {
+    // Counted once there, explained once here — or the number and the
+    // sentence disagree, which is the whole problem this PR is about.
+    const v = mount(view({
+      inventory: [device({ ...listable, deviceStatus: 'pending_repair', color: '', condition: '' })],
+      section: 'phones',
+    }));
+    openMenuFor(v.host);
+    clickWhy(v.host);
+    expect(v.text()).toContain('Not listed — not ready');
+    expect(v.text()).not.toContain('no colour');
+    v.unmount();
+  });
+});

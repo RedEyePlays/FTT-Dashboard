@@ -1,0 +1,1050 @@
+{
+  "_comment": [
+    "THE ONE SET OF CASES BOTH COPIES OF inferBrandModel ARE HELD TO.",
+    "domain/deviceName.ts and functions/src/deviceName.ts are the same rules",
+    "written twice, because functions/ is its own TypeScript project and",
+    "cannot import from domain/. A copy is a liability; this file is what",
+    "makes it a safe one. Both test suites read it and must agree.",
+    "",
+    "`expect` is null when the name implies no brand this shop sells. That is",
+    "a real answer, not a failure: the unit is reported as unknown-brand and",
+    "somebody fills the field in."
+  ],
+  "cases": [
+    {
+      "name": "iPhone 7",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone 7"
+      }
+    },
+    {
+      "name": "iPhone 12 Pro Max",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone 12 Pro Max"
+      }
+    },
+    {
+      "name": "iPhone 15 Pro 128GB Blue",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone 15 Pro"
+      }
+    },
+    {
+      "name": "iPhone 15 Pro",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone 15 Pro"
+      }
+    },
+    {
+      "name": "iphone 13 ",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone 13"
+      }
+    },
+    {
+      "name": "IPHONE 11 PRO MAX",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone 11 Pro Max"
+      }
+    },
+    {
+      "name": "iphone 11 pro max space grey 256gb",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone 11 Pro Max"
+      }
+    },
+    {
+      "name": "iPhone 13 mini",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone 13 Mini"
+      }
+    },
+    {
+      "name": "iPhone SE",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone SE"
+      }
+    },
+    {
+      "name": "iPhone XR 64GB Coral",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone XR"
+      }
+    },
+    {
+      "name": "iPhone 14 Plus Starlight",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone 14 Plus"
+      }
+    },
+    {
+      "name": "iPhone 15 Pro Max Natural Titanium 512 GB",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone 15 Pro Max"
+      }
+    },
+    {
+      "name": "iPhone 13 - Blue",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone 13"
+      }
+    },
+    {
+      "name": "iPhone 12, 64GB, Black",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone 12"
+      }
+    },
+    {
+      "name": "iPad Air 256 GB",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPad Air"
+      }
+    },
+    {
+      "name": "iPad Pro 11 1TB",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPad Pro 11"
+      }
+    },
+    {
+      "name": "Apple iPhone 14",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone 14"
+      }
+    },
+    {
+      "name": "Galaxy S24",
+      "expect": {
+        "brand": "Samsung",
+        "model": "Galaxy S24"
+      }
+    },
+    {
+      "name": "Samsung Galaxy S23 Ultra 512GB Phantom Black",
+      "expect": {
+        "brand": "Samsung",
+        "model": "Galaxy S23 Ultra"
+      }
+    },
+    {
+      "name": "Samsung Fold 8 Ultra",
+      "expect": {
+        "brand": "Samsung",
+        "model": "Fold 8 Ultra"
+      }
+    },
+    {
+      "name": "Samsung S24 Ultra",
+      "expect": {
+        "brand": "Samsung",
+        "model": "S24 Ultra"
+      }
+    },
+    {
+      "name": "Galaxy Z Flip 5",
+      "expect": {
+        "brand": "Samsung",
+        "model": "Galaxy Z Flip 5"
+      }
+    },
+    {
+      "name": "Galaxy Note 20 Ultra",
+      "expect": {
+        "brand": "Samsung",
+        "model": "Galaxy Note 20 Ultra"
+      }
+    },
+    {
+      "name": "Galaxy A54 128GB",
+      "expect": {
+        "brand": "Samsung",
+        "model": "Galaxy A54"
+      }
+    },
+    {
+      "name": "Galaxy S21 FE",
+      "expect": {
+        "brand": "Samsung",
+        "model": "Galaxy S21 FE"
+      }
+    },
+    {
+      "name": "Fold 4",
+      "expect": {
+        "brand": "Samsung",
+        "model": "Fold 4"
+      }
+    },
+    {
+      "name": "Pixel 8 Pro",
+      "expect": {
+        "brand": "Google",
+        "model": "Pixel 8 Pro"
+      }
+    },
+    {
+      "name": "Pixel 7a",
+      "expect": {
+        "brand": "Google",
+        "model": "Pixel 7a"
+      }
+    },
+    {
+      "name": "Google Pixel 6",
+      "expect": {
+        "brand": "Google",
+        "model": "Pixel 6"
+      }
+    },
+    {
+      "name": "pixel 6a 128gb charcoal",
+      "expect": {
+        "brand": "Google",
+        "model": "Pixel 6a"
+      }
+    },
+    {
+      "name": "Moto G",
+      "expect": null
+    },
+    {
+      "name": "OnePlus 11",
+      "expect": null
+    },
+    {
+      "name": "Nokia 3310",
+      "expect": null
+    },
+    {
+      "name": "",
+      "expect": null
+    },
+    {
+      "name": "   ",
+      "expect": null
+    },
+    {
+      "name": "Good",
+      "expect": null
+    },
+    {
+      "name": "128GB Blue",
+      "expect": null
+    },
+    {
+      "name": "Samsung",
+      "expect": null
+    },
+    {
+      "name": "iPhone 13 Unlocked",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone 13"
+      }
+    },
+    {
+      "name": "iPhone 13 Locked",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone 13"
+      }
+    },
+    {
+      "name": "iPhone 12 Rogers 128GB",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone 12"
+      }
+    },
+    {
+      "name": "iPhone 11 Bell",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone 11"
+      }
+    },
+    {
+      "name": "Galaxy S23 Telus Black",
+      "expect": {
+        "brand": "Samsung",
+        "model": "Galaxy S23"
+      }
+    },
+    {
+      "name": "Pixel 7 Freedom",
+      "expect": {
+        "brand": "Google",
+        "model": "Pixel 7"
+      }
+    },
+    {
+      "name": "iPhone XR Fido 64GB Coral",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone XR"
+      }
+    },
+    {
+      "name": "Galaxy A54 Koodo",
+      "expect": {
+        "brand": "Samsung",
+        "model": "Galaxy A54"
+      }
+    },
+    {
+      "name": "iPhone SE Virgin",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone SE"
+      }
+    },
+    {
+      "name": "iphone 14 pro max unlocked 256gb space grey",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone 14 Pro Max"
+      }
+    },
+    {
+      "name": "Unlocked",
+      "expect": null
+    }
+  ],
+  "_grouping_comment": [
+    "Names that must land on ONE product. This is the failure that matters",
+    "most: a shelf of identical handsets split into a product each is the",
+    "ungrouped listing the owner decided against."
+  ],
+  "groups": [
+    [
+      "iPhone 15 Pro",
+      "iPhone 15 Pro 128GB Blue",
+      "iphone 15 pro 256 GB Black",
+      "IPHONE 15 PRO - Good"
+    ],
+    [
+      "Galaxy S24",
+      "galaxy s24 128gb",
+      "Galaxy S24 Midnight"
+    ],
+    [
+      "Pixel 8 Pro",
+      "pixel 8 pro 256GB Obsidian"
+    ],
+    [
+      "iPhone 13",
+      "iPhone 13 Unlocked",
+      "iphone 13 rogers 128GB",
+      "iPhone 13 Locked Bell"
+    ]
+  ],
+  "_items_comment": [
+    "ONE UNIT PER SKIP REASON, read by the tests on BOTH sides so",
+    "domain/shopifyEligibility.ts and functions/src/shopifyPolicy.ts's",
+    "syncSkipReason cannot disagree about why a phone is not on the website.",
+    "",
+    "`listable` is FTT-000828 as the owner reported it: an iPhone 15 Pro with",
+    "no deviceType, no brand and no model \u2014 the shape most of the shelf is in,",
+    "and the unit that used to be silently skipped."
+  ],
+  "items": [
+    {
+      "why": "listable",
+      "item": {
+        "id": "x",
+        "kind": "device",
+        "sku": "FTT-000828",
+        "item": "iPhone 15 Pro",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "128GB",
+        "color": "Blue",
+        "condition": "Good",
+        "targetSalePrice": 650,
+        "deviceStatus": "ready"
+      },
+      "expect": null
+    },
+    {
+      "why": "blank type is a Phone",
+      "item": {
+        "id": "x",
+        "kind": "device",
+        "sku": "FTT-000828",
+        "item": "iPhone 15 Pro",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "128GB",
+        "color": "Blue",
+        "condition": "Good",
+        "targetSalePrice": 650,
+        "deviceStatus": "ready",
+        "deviceType": ""
+      },
+      "expect": null
+    },
+    {
+      "why": "explicit Phone",
+      "item": {
+        "id": "x",
+        "kind": "device",
+        "sku": "FTT-000828",
+        "item": "iPhone 15 Pro",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "128GB",
+        "color": "Blue",
+        "condition": "Good",
+        "targetSalePrice": 650,
+        "deviceStatus": "ready",
+        "deviceType": "Phone"
+      },
+      "expect": null
+    },
+    {
+      "why": "Tablet lists too",
+      "item": {
+        "id": "x",
+        "kind": "device",
+        "sku": "FTT-000828",
+        "item": "iPad Air",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "128GB",
+        "color": "Blue",
+        "condition": "Good",
+        "targetSalePrice": 650,
+        "deviceStatus": "ready",
+        "deviceType": "Tablet"
+      },
+      "expect": null
+    },
+    {
+      "why": "stored brand/model win",
+      "item": {
+        "id": "x",
+        "kind": "device",
+        "sku": "FTT-000828",
+        "item": "iPhone 15 Pro",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "128GB",
+        "color": "Blue",
+        "condition": "Good",
+        "targetSalePrice": 650,
+        "deviceStatus": "ready",
+        "brand": "Apple",
+        "model": "iPhone 15 Pro"
+      },
+      "expect": null
+    },
+    {
+      "why": "accessory",
+      "item": {
+        "id": "x",
+        "kind": "accessory",
+        "sku": "FTT-000828",
+        "item": "iPhone 15 Pro",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "128GB",
+        "color": "Blue",
+        "condition": "Good",
+        "targetSalePrice": 650,
+        "deviceStatus": "ready"
+      },
+      "expect": "accessory"
+    },
+    {
+      "why": "laptop",
+      "item": {
+        "id": "x",
+        "kind": "device",
+        "sku": "FTT-000828",
+        "item": "iPhone 15 Pro",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "128GB",
+        "color": "Blue",
+        "condition": "Good",
+        "targetSalePrice": 650,
+        "deviceStatus": "ready",
+        "deviceType": "Laptop"
+      },
+      "expect": "wrong_type"
+    },
+    {
+      "why": "desktop",
+      "item": {
+        "id": "x",
+        "kind": "device",
+        "sku": "FTT-000828",
+        "item": "iPhone 15 Pro",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "128GB",
+        "color": "Blue",
+        "condition": "Good",
+        "targetSalePrice": 650,
+        "deviceStatus": "ready",
+        "deviceType": "Desktop PC"
+      },
+      "expect": "wrong_type"
+    },
+    {
+      "why": "pending repair",
+      "item": {
+        "id": "x",
+        "kind": "device",
+        "sku": "FTT-000828",
+        "item": "iPhone 15 Pro",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "128GB",
+        "color": "Blue",
+        "condition": "Good",
+        "targetSalePrice": 650,
+        "deviceStatus": "pending_repair"
+      },
+      "expect": "not_ready"
+    },
+    {
+      "why": "reserved",
+      "item": {
+        "id": "x",
+        "kind": "device",
+        "sku": "FTT-000828",
+        "item": "iPhone 15 Pro",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "128GB",
+        "color": "Blue",
+        "condition": "Good",
+        "targetSalePrice": 650,
+        "deviceStatus": "reserved"
+      },
+      "expect": "not_ready"
+    },
+    {
+      "why": "sold",
+      "item": {
+        "id": "x",
+        "kind": "device",
+        "sku": "FTT-000828",
+        "item": "iPhone 15 Pro",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "2026-12-01",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "128GB",
+        "color": "Blue",
+        "condition": "Good",
+        "targetSalePrice": 650,
+        "deviceStatus": "sold"
+      },
+      "expect": "not_ready"
+    },
+    {
+      "why": "sold by date alone",
+      "item": {
+        "id": "x",
+        "kind": "device",
+        "sku": "FTT-000828",
+        "item": "iPhone 15 Pro",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "2026-12-01",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "128GB",
+        "color": "Blue",
+        "condition": "Good",
+        "targetSalePrice": 650,
+        "deviceStatus": "ready"
+      },
+      "expect": "not_ready"
+    },
+    {
+      "why": "no price",
+      "item": {
+        "id": "x",
+        "kind": "device",
+        "sku": "FTT-000828",
+        "item": "iPhone 15 Pro",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "128GB",
+        "color": "Blue",
+        "condition": "Good",
+        "targetSalePrice": 0,
+        "deviceStatus": "ready"
+      },
+      "expect": "no_price"
+    },
+    {
+      "why": "no storage",
+      "item": {
+        "id": "x",
+        "kind": "device",
+        "sku": "FTT-000828",
+        "item": "iPhone 15 Pro",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "",
+        "color": "Blue",
+        "condition": "Good",
+        "targetSalePrice": 650,
+        "deviceStatus": "ready"
+      },
+      "expect": "no_storage"
+    },
+    {
+      "why": "no colour",
+      "item": {
+        "id": "x",
+        "kind": "device",
+        "sku": "FTT-000828",
+        "item": "iPhone 15 Pro",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "128GB",
+        "color": "  ",
+        "condition": "Good",
+        "targetSalePrice": 650,
+        "deviceStatus": "ready"
+      },
+      "expect": "no_colour"
+    },
+    {
+      "why": "unreadable name",
+      "item": {
+        "id": "x",
+        "kind": "device",
+        "sku": "FTT-000828",
+        "item": "Moto G",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "128GB",
+        "color": "Blue",
+        "condition": "Good",
+        "targetSalePrice": 650,
+        "deviceStatus": "ready"
+      },
+      "expect": "unknown_brand"
+    },
+    {
+      "why": "ungraded",
+      "item": {
+        "id": "x",
+        "kind": "device",
+        "sku": "FTT-000828",
+        "item": "iPhone 15 Pro",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "128GB",
+        "color": "Blue",
+        "condition": "",
+        "targetSalePrice": 650,
+        "deviceStatus": "ready"
+      },
+      "expect": "ungraded"
+    },
+    {
+      "why": "unknown grade",
+      "item": {
+        "id": "x",
+        "kind": "device",
+        "sku": "FTT-000828",
+        "item": "iPhone 15 Pro",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "128GB",
+        "color": "Blue",
+        "condition": "Mint-ish",
+        "targetSalePrice": 650,
+        "deviceStatus": "ready"
+      },
+      "expect": "ungraded"
+    },
+    {
+      "why": "for parts",
+      "item": {
+        "id": "x",
+        "kind": "device",
+        "sku": "FTT-000828",
+        "item": "iPhone 15 Pro",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "128GB",
+        "color": "Blue",
+        "condition": "For Parts",
+        "targetSalePrice": 650,
+        "deviceStatus": "ready"
+      },
+      "expect": "for_parts"
+    },
+    {
+      "why": "Like New lists as Excellent",
+      "item": {
+        "id": "x",
+        "kind": "device",
+        "sku": "FTT-000828",
+        "item": "iPhone 15 Pro",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "128GB",
+        "color": "Blue",
+        "condition": "Like New",
+        "targetSalePrice": 650,
+        "deviceStatus": "ready"
+      },
+      "expect": null
+    },
+    {
+      "why": "counted ONCE under the first failure",
+      "item": {
+        "id": "x",
+        "kind": "device",
+        "sku": "FTT-000828",
+        "item": "iPhone 15 Pro",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "",
+        "color": "",
+        "condition": "",
+        "targetSalePrice": 0,
+        "deviceStatus": "pending_repair"
+      },
+      "expect": "not_ready"
+    },
+    {
+      "why": "price is checked before storage",
+      "item": {
+        "id": "x",
+        "kind": "device",
+        "sku": "FTT-000828",
+        "item": "iPhone 15 Pro",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "",
+        "color": "Blue",
+        "condition": "Good",
+        "targetSalePrice": 0,
+        "deviceStatus": "ready"
+      },
+      "expect": "no_price"
+    },
+    {
+      "why": "storage is checked before colour",
+      "item": {
+        "id": "x",
+        "kind": "device",
+        "sku": "FTT-000828",
+        "item": "iPhone 15 Pro",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "",
+        "color": "",
+        "condition": "Good",
+        "targetSalePrice": 650,
+        "deviceStatus": "ready"
+      },
+      "expect": "no_storage"
+    },
+    {
+      "why": "colour is checked before the brand",
+      "item": {
+        "id": "x",
+        "kind": "device",
+        "sku": "FTT-000828",
+        "item": "Moto G",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "128GB",
+        "color": "",
+        "condition": "Good",
+        "targetSalePrice": 650,
+        "deviceStatus": "ready"
+      },
+      "expect": "no_colour"
+    },
+    {
+      "why": "the brand is checked before the grade",
+      "item": {
+        "id": "x",
+        "kind": "device",
+        "sku": "FTT-000828",
+        "item": "Moto G",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "128GB",
+        "color": "Blue",
+        "condition": "",
+        "targetSalePrice": 650,
+        "deviceStatus": "ready"
+      },
+      "expect": "unknown_brand"
+    },
+    {
+      "why": "ungraded is checked before For Parts is even readable",
+      "item": {
+        "id": "x",
+        "kind": "device",
+        "sku": "FTT-000828",
+        "item": "iPhone 15 Pro",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "128GB",
+        "color": "Blue",
+        "condition": "Mint-ish",
+        "targetSalePrice": 650,
+        "deviceStatus": "ready"
+      },
+      "expect": "ungraded"
+    },
+    {
+      "why": "not ready beats everything after it",
+      "item": {
+        "id": "x",
+        "kind": "device",
+        "sku": "FTT-000828",
+        "item": "iPhone 15 Pro",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "2026-01-01",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "128GB",
+        "color": "Blue",
+        "condition": "Good",
+        "targetSalePrice": 0,
+        "deviceStatus": "sold"
+      },
+      "expect": "not_ready"
+    },
+    {
+      "why": "wrong type beats not ready",
+      "item": {
+        "id": "x",
+        "kind": "device",
+        "sku": "FTT-000828",
+        "item": "iPhone 15 Pro",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "128GB",
+        "color": "Blue",
+        "condition": "Good",
+        "targetSalePrice": 650,
+        "deviceStatus": "sold",
+        "deviceType": "Laptop"
+      },
+      "expect": "wrong_type"
+    }
+  ]
+}

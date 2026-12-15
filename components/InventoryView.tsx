@@ -3,7 +3,7 @@ import {
   Search, Smartphone, Package, QrCode, Trash2, X, Plus, ScanLine, AlertTriangle,
   Columns3, SlidersHorizontal, Bookmark, Download, Upload, Copy, ChevronUp, ChevronDown,
   ChevronLeft, ChevronRight, CheckSquare, Square, Boxes, ListPlus, Pin,
-  Pencil, MoreVertical, Printer, Truck, History, ScrollText, Wrench, Tag, DollarSign, CheckCircle2, AlertCircle,
+  Pencil, MoreVertical, Printer, Truck, History, ScrollText, Wrench, Tag, DollarSign, CheckCircle2, AlertCircle, ShoppingBag,
 } from 'lucide-react';
 import { InventoryItem, DeviceBuyer, ItemKind, DeviceType, DeviceStatus, ActivityEntry, AuditEntry, Repair, Note, Role, Customer, Location, InventoryTransfer, AppUser } from '../types';
 import { CustomerDraft } from '../domain/customers';
@@ -40,8 +40,9 @@ import { InvSection, INV_SECTIONS } from '../domain/inventoryNav';
 import {
   inTab, tabKind, tabAddsType, tabNeedsTypePicker, effectiveDeviceType,
   laptopSpecLine, OTHER_DEVICE_TYPES, hasLaptopFields,
-  SALE_GRADES, UNGRADED_FILTER, gradeRequiredForSale, isUngradedForSale, saleGrade,
+  SALE_GRADES, UNGRADED_FILTER, gradeRequiredForSale, needsGrading, saleGrade,
 } from '../domain/deviceSpecs';
+import { SKIP_FIX, SKIP_LABEL, shopifySkipReason } from '../domain/shopifyEligibility';
 import { TransferModal } from './TransferModal';
 import { InTransitPanel } from './InTransitPanel';
 import { actableStores, canSendFrom, checkSend, transferFor, transitLabel } from '../domain/transfers';
@@ -754,6 +755,8 @@ export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activi
   const setPage = onSelectSection;
   const [pageNum, setPageNum] = useState(1); // pagination within the active sub-page
   const [historyItem, setHistoryItem] = useState<{ item: InventoryItem; mode: 'history' | 'audit' } | null>(null);
+  // "Why isn't this on Shopify?" — see WhyNotOnShopifyModal.
+  const [whyItem, setWhyItem] = useState<InventoryItem | null>(null);
   const [query, setQuery] = useState('');
   /**
    * THE FILTER RUNS ON A SETTLED QUERY, THE INPUT ON EVERY CHARACTER.
@@ -935,7 +938,7 @@ export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activi
   // Transit tab needs. Two pipelines, one set of rules.
   const devicePipeline = (list: InventoryItem[]) => {
     let r = list.filter(i => kindOf(i) === 'device' && matchesQuery(i));
-    if (statusFilter === FLAG_UNGRADED) r = r.filter(isUngradedForSale);
+    if (statusFilter === FLAG_UNGRADED) r = r.filter(needsGrading);
     else if (statusFilter === FLAG_STALE_REPAIR) r = r.filter(i => isStalePendingRepair(i, repairs, Date.now()));
     else if (statusFilter === FLAG_ORPHANED_REPAIR) r = r.filter(i => isOrphanedPendingRepair(i, repairs));
     else if (statusFilter !== 'all') r = r.filter(i => i.deviceStatus === statusFilter);
@@ -1259,6 +1262,7 @@ export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activi
   const rowExpand = useStableCallback((it: InventoryItem) => openItem(it));
   const rowLabel = useStableCallback((it: InventoryItem) => setLabelItem(it));
   const rowHistory = useStableCallback((it: InventoryItem, mode: 'history' | 'audit') => setHistoryItem({ item: it, mode }));
+  const rowWhyShopify = useStableCallback((it: InventoryItem) => setWhyItem(it));
   // These two stay UNDEFINED when the prop is absent — the row renders a
   // different cell for "this viewer cannot open repairs" and a stable no-op
   // would silently turn that into a dead button.
@@ -2106,7 +2110,7 @@ export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activi
                 : pageRows.map(i => (
                   <InvCard key={i.id} item={i} canViewCost={canViewCost} selectMode={selectMode} selected={selected.has(i.id)}
                     onToggleSel={() => toggleSel(i.id)} onOpen={() => openItem(i)} onLabel={() => setLabelItem(i)}
-                    onUpdate={updateRow} onDelete={onDelete} onDuplicate={duplicate} onHistory={mode => setHistoryItem({ item: i, mode })}
+                    onUpdate={updateRow} onDelete={onDelete} onDuplicate={duplicate} onHistory={mode => setHistoryItem({ item: i, mode })} onWhyShopify={() => setWhyItem(i)}
                     linkedRepair={linkedRepairOf(i.id)} openRepair={openRepairOf(i.id)} onCreateRepair={onCreateRepair} onOpenRepair={onOpenRepair} />
                 ))}
             </div>
@@ -2119,7 +2123,7 @@ export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activi
                 sort={sort} onSort={onSortToggle} selected={selected} onToggleSel={toggleSel} onToggleAll={toggleSelAll}
                 onUpdate={rowUpdate} onDelete={rowDelete}
                 onDuplicate={rowDuplicate} onExpand={rowExpand} onLabel={rowLabel}
-                onHistory={rowHistory}
+                onHistory={rowHistory} onWhyShopify={rowWhyShopify}
                 linkedRepairOf={linkedRepairOf} onCreateRepair={rowCreateRepair} onOpenRepair={rowOpenRepair} openRepairOf={openRepairOf}
                 widths={colW[activeKind]} onResize={(key, w) => setColumnWidth(activeKind, key, w)} onResetWidth={(key) => resetColumnWidth(activeKind, key)}
                 onAddRow={(isDeviceStockTab || page === 'accessories') ? (activeKind === 'device' ? addDeviceRow : addAccessoryRow) : undefined}
@@ -2475,6 +2479,7 @@ export const InventoryView: React.FC<Props> = ({ inventory, deviceBuyers, activi
         notes={notes} noteRole={noteRole} onOpenNote={onOpenNote ? (id: string) => { onOpenNote(id); setExpandItem(null); } : undefined} />}
       {labelItem && <Suspense fallback={null}><LabelModal item={labelItem} onClose={() => setLabelItem(null)} /></Suspense>}
       {historyItem && <HistoryModal item={historyItem.item} mode={historyItem.mode} activity={activity} auditLogs={auditLogs} onClose={() => setHistoryItem(null)} />}
+      {whyItem && <WhyNotOnShopifyModal item={whyItem} onClose={() => setWhyItem(null)} />}
     </div>
   );
 };
@@ -2548,6 +2553,64 @@ const repairMenuItems = (
     return [{ icon: <Wrench className="w-4 h-4" />, label: 'Create repair ticket', run: () => onCreateRepair(item) }];
   }
   return [];
+};
+
+/**
+ * "WHY ISN'T THIS ON SHOPIFY?" — for one device, in one sentence.
+ *
+ * The Settings panel counts the shelf; this answers for the phone somebody
+ * is actually looking at, which is the question they have when a customer is
+ * on the line asking why they cannot find it on the website.
+ *
+ * It reads `shopifySkipReason`, the same function the panel counts with and
+ * the same rules the server lists by, so the number in Settings and the
+ * sentence here can never disagree.
+ */
+const WhyNotOnShopifyModal: React.FC<{ item: InventoryItem; onClose: () => void }> = ({ item, onClose }) => {
+  const reason = shopifySkipReason(item);
+  const name = getDeviceDisplayName(item);
+  return (
+    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4" onClick={onClose}>
+      <div className="bg-white dark:bg-slate-900 rounded-2xl w-full max-w-md border border-slate-200 dark:border-slate-700" onClick={e => e.stopPropagation()}>
+        <div className="px-5 py-3 border-b border-slate-100 dark:border-slate-800 flex justify-between items-center">
+          <h2 className="font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2">
+            <ShoppingBag className="w-4 h-4 text-indigo-500" /> Shopify
+          </h2>
+          <button onClick={onClose} aria-label="Close" className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"><X className="w-5 h-5" /></button>
+        </div>
+        <div className="px-5 py-4 space-y-3 text-sm">
+          <p className="text-slate-500 dark:text-slate-400">{name === '—' ? (item.sku || 'This device') : name}</p>
+          {reason === null ? (
+            <>
+              <p className="flex items-start gap-2 font-medium text-emerald-700 dark:text-emerald-400">
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>This one is listed.</span>
+              </p>
+              <p className="text-slate-600 dark:text-slate-300">
+                It goes up at the next sync, grouped with every other unit of the same model,
+                storage, colour and grade. If it is not on the site yet, the sync may be off —
+                check Settings → Integrations.
+              </p>
+            </>
+          ) : (
+            <>
+              <p className="flex items-start gap-2 font-medium text-amber-700 dark:text-amber-400">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>Not listed — {SKIP_LABEL[reason]}.</span>
+              </p>
+              <p className="text-slate-600 dark:text-slate-300">{SKIP_FIX[reason]}</p>
+              <p className="text-xs text-slate-400">
+                A device is checked in order, so fixing this may reveal the next thing it needs.
+              </p>
+            </>
+          )}
+        </div>
+        <div className="px-5 py-3 border-t border-slate-100 dark:border-slate-800 flex justify-end">
+          <button onClick={onClose} className="px-4 py-2 text-sm rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">Close</button>
+        </div>
+      </div>
+    </div>
+  );
 };
 
 /* ---------------- Sheet ---------------- */
@@ -2828,6 +2891,7 @@ const Sheet: React.FC<{
   onUpdate: (id: string, f: keyof InventoryItem, v: any) => void; onDelete: (id: string) => void;
   onDuplicate: (i: InventoryItem) => void; onExpand: (i: InventoryItem) => void; onLabel: (i: InventoryItem) => void;
   onHistory: (i: InventoryItem, mode: 'history' | 'audit') => void;
+  onWhyShopify: (i: InventoryItem) => void;
   linkedRepairOf?: (id: string) => Repair | undefined;
   onCreateRepair?: (i: InventoryItem) => void;
   onOpenRepair?: (repairId: string) => void;
@@ -2840,7 +2904,7 @@ const Sheet: React.FC<{
   // visibleCols; this is what decides, cell by cell, whether a cost field is
   // enterable (blank) or shown as "Recorded" (already set).
   canViewCost: boolean;
-}> = ({ title, total, cols, rows, sort, onSort, selected, onToggleSel, onToggleAll, onUpdate, onDelete, onDuplicate, onExpand, onLabel, onHistory, linkedRepairOf, onCreateRepair, onOpenRepair, openRepairOf, widths, onResize, onResetWidth, onAddRow, addLabel, lowFlag, canViewCost }) => {
+}> = ({ title, total, cols, rows, sort, onSort, selected, onToggleSel, onToggleAll, onUpdate, onDelete, onDuplicate, onExpand, onLabel, onHistory, onWhyShopify, linkedRepairOf, onCreateRepair, onOpenRepair, openRepairOf, widths, onResize, onResetWidth, onAddRow, addLabel, lowFlag, canViewCost }) => {
   // Row overflow menu. State lives at the Sheet root and the menu renders outside
   // the sticky table subtree (fixed-positioned) so it isn't clipped or trapped
   // under the sticky columns' stacking context.
@@ -3013,6 +3077,9 @@ const Sheet: React.FC<{
               { icon: <Tag className="w-4 h-4" />, label: 'Print Shelf Tag', run: () => printShelfTag(menu.i, { storeName: getStoreProfile().storeName }) },
               { icon: <Copy className="w-4 h-4" />, label: 'Duplicate', run: () => onDuplicate(menu.i) },
               ...repairMenuItems(menu.i, linkedRepairOf, onCreateRepair, onOpenRepair),
+              ...(kindOf(menu.i) === 'device'
+                ? [{ icon: <ShoppingBag className="w-4 h-4" />, label: 'Why not on Shopify?', run: () => onWhyShopify(menu.i) }]
+                : []),
               { icon: <History className="w-4 h-4" />, label: 'View History', run: () => onHistory(menu.i, 'history') },
               { icon: <ScrollText className="w-4 h-4" />, label: 'Audit Log', run: () => onHistory(menu.i, 'audit') },
             ].map(m => (
@@ -3125,11 +3192,12 @@ const InvCard: React.FC<{
   onDelete: (id: string) => void;
   onDuplicate: (i: InventoryItem) => void;
   onHistory: (mode: 'history' | 'audit') => void;
+  onWhyShopify: () => void;
   linkedRepair?: Repair;
   openRepair?: Repair;   // still-open ticket — highlights the card's SKU row
   onCreateRepair?: (i: InventoryItem) => void;
   onOpenRepair?: (repairId: string) => void;
-}> = ({ item: i, canViewCost, selectMode, selected, onToggleSel, onOpen, onLabel, onDelete, onDuplicate, onHistory, linkedRepair, openRepair, onCreateRepair, onOpenRepair }) => {
+}> = ({ item: i, canViewCost, selectMode, selected, onToggleSel, onOpen, onLabel, onDelete, onDuplicate, onHistory, onWhyShopify, linkedRepair, openRepair, onCreateRepair, onOpenRepair }) => {
   const [menu, setMenu] = useState(false);
   const isDevice = kindOf(i) === 'device';
   const copy = (v?: string) => v && navigator.clipboard?.writeText(v).catch(() => {});
@@ -3226,6 +3294,7 @@ const InvCard: React.FC<{
               ...(isDevice && i.imei ? [{ icon: <Copy className="w-4 h-4" />, label: 'Copy IMEI/Serial', run: () => copy(i.imei) }] : []),
               { icon: <Copy className="w-4 h-4" />, label: 'Duplicate', run: () => onDuplicate(i) },
               ...repairMenuItems(i, () => linkedRepair, onCreateRepair, onOpenRepair),
+              ...(isDevice ? [{ icon: <ShoppingBag className="w-4 h-4" />, label: 'Why not on Shopify?', run: onWhyShopify }] : []),
               { icon: <History className="w-4 h-4" />, label: 'View History', run: () => onHistory('history') },
               { icon: <ScrollText className="w-4 h-4" />, label: 'Audit Log', run: () => onHistory('audit') },
               { icon: <Trash2 className="w-4 h-4" />, label: 'Delete', run: () => onDelete(i.id), danger: true },
