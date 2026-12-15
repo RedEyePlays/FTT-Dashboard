@@ -25,6 +25,7 @@ import { brandModelOf } from './deviceName';
 export type SkipReason =
   | 'accessory'
   | 'wrong_type'
+  | 'sold'
   | 'not_ready'
   | 'no_price'
   | 'no_storage'
@@ -48,7 +49,7 @@ export type SkipReason =
  * storage AND no grade genuinely needs both.
  */
 export const SKIP_ORDER: SkipReason[] = [
-  'accessory', 'wrong_type', 'not_ready', 'no_price',
+  'accessory', 'wrong_type', 'sold', 'not_ready', 'no_price',
   'no_storage', 'no_colour', 'unknown_brand', 'ungraded', 'for_parts',
 ];
 
@@ -56,6 +57,7 @@ export const SKIP_ORDER: SkipReason[] = [
 export const SKIP_LABEL: Record<SkipReason, string> = {
   accessory: 'accessories',
   wrong_type: 'not a phone or tablet',
+  sold: 'sold',
   not_ready: 'not ready',
   no_price: 'no price',
   no_storage: 'no storage',
@@ -68,6 +70,7 @@ export const SKIP_LABEL: Record<SkipReason, string> = {
 /** What to do about it, for the one-device answer in the row menu. */
 export const SKIP_FIX: Record<SkipReason, string> = {
   accessory: 'Only devices are listed on the website.',
+  sold: 'This one is sold. Sold stock is never listed, and it is not counted among the units waiting to go up.',
   wrong_type: 'Only phones and tablets are synced — a laptop or PC has specs that Shopify’s three option slots cannot hold.',
   not_ready: 'Set its status to Ready for Sale once it is on the shelf.',
   no_price: 'Give it a target sale price. A price of 0 on a public page is a mistake somebody will try to hold you to.',
@@ -98,8 +101,18 @@ export function shopifySkipReason(item: InventoryItem): SkipReason | null {
   if ((item.kind ?? 'device') === 'accessory') return 'accessory';
   if (!SYNCABLE_TYPES.includes(effectiveDeviceType(item))) return 'wrong_type';
 
+  /*
+   * SOLD IS ITS OWN ANSWER, not a kind of "not ready".
+   *
+   * Filed under `not_ready` the panel read "33 of 829 phones and tablets
+   * would be listed", with the other 796 reported as not ready — almost all
+   * of them handsets sold months ago. An owner seeing their sold SKUs
+   * described as "not ready" reasonably reads it as a bug, and the one
+   * number they could act on was buried under one that only ever grows.
+   */
   const status = str(item.deviceStatus);
-  if ((status && status !== 'ready') || str(item.soldDate)) return 'not_ready';
+  if (status === 'sold' || str(item.soldDate)) return 'sold';
+  if (status && status !== 'ready') return 'not_ready';
   if (!positive(item.targetSalePrice)) return 'no_price';
   if (!str(item.storage)) return 'no_storage';
   if (!str(item.color)) return 'no_colour';
@@ -125,24 +138,42 @@ export const isShopifyListable = (item: InventoryItem): boolean =>
  * the website.
  */
 export interface SkipBreakdown {
-  /** Phones and tablets considered — the denominator. */
+  /** UNSOLD phones and tablets considered — the denominator. */
   candidates: number;
   listed: number;
+  /**
+   * Sold handsets, excluded from `candidates` and from every reason count.
+   *
+   * REPORTED RATHER THAN SILENTLY DROPPED. Taking 796 units out of a total
+   * the owner has seen before, with no explanation, is its own small
+   * mystery — so the number is still shown, as the thing it actually is.
+   */
+  sold: number;
   counts: Partial<Record<SkipReason, number>>;
 }
 
+/**
+ * ACCESSORIES, NON-PHONES AND SOLD STOCK ARE LEFT OUT OF THE DENOMINATOR.
+ *
+ * "412 not a phone or tablet" beside "3 ungraded" buries the number that can
+ * be acted on under one that never changes, and sold stock is worse: it only
+ * grows, for ever. What is counted is the set somebody could plausibly get
+ * onto the website today.
+ */
 export function shopifySkipBreakdown(inventory: InventoryItem[]): SkipBreakdown {
   const counts: Partial<Record<SkipReason, number>> = {};
   let candidates = 0;
   let listed = 0;
+  let sold = 0;
   for (const item of inventory) {
     const reason = shopifySkipReason(item);
     if (reason === 'accessory' || reason === 'wrong_type') continue;
+    if (reason === 'sold') { sold++; continue; }
     candidates++;
     if (!reason) { listed++; continue; }
     counts[reason] = (counts[reason] ?? 0) + 1;
   }
-  return { candidates, listed, counts };
+  return { candidates, listed, sold, counts };
 }
 
 /** "3 not ready · 2 no colour · 1 ungraded", in SKIP_ORDER, zeroes omitted. */

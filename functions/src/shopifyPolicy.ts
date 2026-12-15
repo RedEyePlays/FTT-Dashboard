@@ -112,8 +112,12 @@ export function syncSkipReason(item: Record<string, unknown>): SkipReason | null
   if (str(item.kind) === "accessory") return "accessory";
   if (!(SYNCABLE_DEVICE_TYPES as readonly string[]).includes(deviceTypeOf(item))) return "wrong_type";
 
+  // SOLD IS ITS OWN ANSWER, not a kind of "not ready" — mirrors
+  // domain/shopifyEligibility.ts, where the distinction is what stopped the
+  // Settings panel reporting hundreds of long-sold handsets as "not ready".
   const status = str(item.deviceStatus);
-  if ((status && status !== "ready") || str(item.soldDate)) return "not_ready";
+  if (status === "sold" || str(item.soldDate)) return "sold";
+  if (status && status !== "ready") return "not_ready";
   if (num(item.targetSalePrice) == null) return "no_price";
   if (!str(item.storage)) return "no_storage";
   if (!str(item.color)) return "no_colour";
@@ -126,7 +130,7 @@ export function syncSkipReason(item: Record<string, unknown>): SkipReason | null
 }
 
 export type SkipReason =
-  | "accessory" | "wrong_type" | "not_ready" | "no_price"
+  | "accessory" | "wrong_type" | "sold" | "not_ready" | "no_price"
   | "no_storage" | "no_colour" | "unknown_brand" | "ungraded" | "for_parts";
 
 /**

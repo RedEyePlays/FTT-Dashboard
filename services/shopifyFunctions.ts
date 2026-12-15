@@ -17,6 +17,16 @@ export interface ShopifySyncAllResult {
   products: number;
   /** How many were pushed (or zeroed). */
   synced: number;
+  /**
+   * How many had nothing to do.
+   *
+   * REPORTED BECAUSE ITS ABSENCE HID A BUG. A run where every product was
+   * skipped read as "0 of 150 synced" with no failures — indistinguishable
+   * from a shelf with nothing on it.
+   */
+  skipped?: number;
+  /** How many units the SERVER considers listable, for the same reason. */
+  eligible?: number;
   /** How many refused. Non-zero means the panel shows the last error. */
   failed: number;
 }

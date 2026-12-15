@@ -92,7 +92,8 @@ const store = () => ({
   batch: () => db.batch(),
 }) as unknown as Db;
 
-import { Db, syncProductKey, shopifyInventorySync } from "./shopifySync";
+import { Db, narrowableBrand, syncProductKey, syncRunSummary, tallyOutcomes, shopifyInventorySync } from "./shopifySync";
+import { productKey } from "./shopifyPolicy";
 
 /* ---------------- A Shopify that records rather than calls ---------------- */
 
@@ -538,4 +539,241 @@ test("a throttle retry does NOT re-mint the token", async () => {
   });
   assert.deepEqual(body.data, { ok: true });
   assert.equal(minted, 0);
+});
+
+/* ===================================================================== *
+ * MEMBERSHIP — the silent 0/150
+ * ===================================================================== */
+
+test("FTT-000828 REGRESSION: a blank-brand unit is found and pushed", async () => {
+  // THE BUG. #259 taught `productKey` to infer brand and model from the item
+  // name, and this function kept picking a product's members with the STORED
+  // fields. Almost no record has them, so `members` was empty,
+  // `buildProductPayload([])` returned null, there was no prior handle to
+  // zero out, and it returned "skipped" — 150 times, reported as success.
+  //
+  // FTT-000828's real fields: an iPhone 15 Pro with no deviceType, no brand
+  // and no model.
+  db.seed("user_data/ws1/inventory/i828", {
+    kind: "device", sku: "FTT-000828", item: "iPhone 15 Pro",
+    storage: "128GB", color: "Blue", condition: "Good",
+    targetSalePrice: 650, deviceStatus: "ready", soldDate: "",
+    purchaseCost: 400, imei: "350000000000828",
+  });
+  const shop = fakeShopify();
+  const outcome = await syncProductKey("ws1", "apple|iphone 15 pro", shop.graphql, LOCATION, { db: store() });
+
+  assert.equal(outcome, "synced");
+  assert.equal(shop.op("UpsertProduct").length, 1, "nothing was pushed to Shopify");
+  const input = shop.op("UpsertProduct")[0].variables.input as { title: string; variants: { price: string }[] };
+  assert.equal(input.title, "Apple iPhone 15 Pro");
+  assert.equal(input.variants.length, 1);
+});
+
+test("a stored brand and an INFERRED one for the same model are ONE product", async () => {
+  // The intended consequence of matching on the key: two spellings of one
+  // phone now group, where the raw-field filter kept them apart (or, more
+  // often, dropped the inferred one entirely).
+  db.seed("user_data/ws1/inventory/stored", phone({ item: "iPhone 13" }));
+  db.seed("user_data/ws1/inventory/inferred", phone({ brand: "", model: "", item: "iPhone 13" }));
+  db.seed("user_data/ws1/inventory/typedlong", phone({ brand: "", model: "", item: "iphone 13 128GB Midnight Unlocked" }));
+
+  const shop = fakeShopify();
+  const outcome = await syncProductKey("ws1", KEY, shop.graphql, LOCATION, { db: store() });
+
+  assert.equal(outcome, "synced");
+  const qty = (shop.op("SetInventory")[0].variables.input as { quantities: { quantity: number }[] }).quantities;
+  assert.equal(qty.length, 1, "they must be one variant, not three");
+  assert.equal(qty[0].quantity, 3);
+});
+
+test("a unit belonging to ANOTHER product is not swept in", async () => {
+  db.seed("user_data/ws1/inventory/a", phone({ brand: "", model: "", item: "iPhone 13" }));
+  db.seed("user_data/ws1/inventory/b", phone({ brand: "", model: "", item: "iPhone 14" }));
+  const shop = fakeShopify();
+  await syncProductKey("ws1", KEY, shop.graphql, LOCATION, { db: store() });
+  const qty = (shop.op("SetInventory")[0].variables.input as { quantities: { quantity: number }[] }).quantities;
+  assert.equal(qty[0].quantity, 1);
+});
+
+test("THE KEY AND THE MEMBERSHIP TEST CANNOT DISAGREE", async () => {
+  // The property the fix actually buys: for every unit on a shelf, the
+  // product it is a member of is exactly the one `productKey` names. The old
+  // code had two answers to that question and they drifted apart.
+  const shelf: Record<string, Record<string, unknown>> = {
+    a: phone({ brand: "", model: "", item: "iPhone 15 Pro", storage: "256GB" }),
+    b: phone({ brand: "", model: "", item: "iphone 15 pro 256GB Blue", color: "Blue" }),
+    c: phone({ brand: "Apple", model: "iPhone 13" }),
+    d: phone({ brand: "", model: "", item: "Galaxy S24", color: "Black" }),
+    e: phone({ brand: "", model: "", item: "Moto G" }),          // no key at all
+  };
+  for (const [id, item] of Object.entries(shelf)) db.seed(`user_data/ws1/inventory/${id}`, item);
+
+  const items = Object.entries(shelf).map(([id, i]) => ({ id, ...i }));
+  for (const item of items) {
+    const key = productKey(item);
+    const members = items.filter(i => productKey(i) === key);
+    if (!key) {
+      assert.equal(members.every(m => productKey(m) === undefined), true);
+      continue;
+    }
+    assert.ok(members.includes(item), `${item.id} is not in its own product`);
+    for (const m of members) assert.equal(productKey(m), key);
+  }
+});
+
+/* ===================================================================== *
+ * THE VARIANT LOOKUP'S brandHint
+ * ===================================================================== */
+
+test("brandHint is only stored when a unit ACTUALLY carries that brand", async () => {
+  // It is read back by shopifyOrders.ts straight into
+  // `where("brand", "==", hint)`. An INFERRED brand matches no document, so
+  // an order for such a product would find nothing to reserve and raise an
+  // unfulfillable alert for a phone sitting on the shelf.
+  db.seed("user_data/ws1/inventory/a", phone({ brand: "", model: "", item: "iPhone 13" }));
+  const shop = fakeShopify();
+  await syncProductKey("ws1", KEY, shop.graphql, LOCATION, { db: store() });
+  const lookup = db.writes.find(w => w.path.includes("/shopifyVariants/"))!;
+  assert.equal(lookup.data.brandHint, "", "an inferred brand must not become a query value");
+});
+
+test("and it IS stored when the brand is really on the record", async () => {
+  db.seed("user_data/ws1/inventory/a", phone());
+  const shop = fakeShopify();
+  await syncProductKey("ws1", KEY, shop.graphql, LOCATION, { db: store() });
+  const lookup = db.writes.find(w => w.path.includes("/shopifyVariants/"))!;
+  assert.equal(lookup.data.brandHint, "Apple");
+});
+
+/* ===================================================================== *
+ * THE TRIGGER'S READ — see the shelf, or see nothing
+ * ===================================================================== */
+
+test("a BLANK stored brand narrows on nothing, so the whole shelf is read", async () => {
+  // Since #259 a product's brand is usually inferred while the field is
+  // blank. Narrowing on a blank reads NO documents, which is how a product
+  // silently ends up with no members — the bug this PR is about, one step
+  // earlier.
+  assert.equal(narrowableBrand(undefined, { brand: "", item: "iPhone 15 Pro" }, "apple|iphone 15 pro"), undefined);
+  assert.equal(narrowableBrand(undefined, { item: "iPhone 15 Pro" }, "apple|iphone 15 pro"), undefined);
+  assert.equal(narrowableBrand(undefined, { brand: "   " }, "apple|iphone 15 pro"), undefined);
+});
+
+test("a stored brand that IS the key's brand narrows on it", async () => {
+  assert.equal(narrowableBrand(undefined, { brand: "Apple" }, "apple|iphone 13"), "Apple");
+  // Normalised for the comparison, stored verbatim for the query.
+  assert.equal(narrowableBrand(undefined, { brand: " apple " }, "apple|iphone 13"), "apple");
+});
+
+test("a stored brand that DISAGREES with the key narrows on nothing", async () => {
+  // A unit typed "Samsung" whose name reads as an iPhone would otherwise
+  // narrow the iPhone product's read to Samsung documents and find none.
+  assert.equal(narrowableBrand(undefined, { brand: "Samsung", item: "iPhone 13" }, "apple|iphone 13"), undefined);
+});
+
+test("and either side of the write can supply it", async () => {
+  assert.equal(narrowableBrand({ brand: "Apple" }, { brand: "" }, "apple|iphone 13"), "Apple");
+});
+
+test("reading with NO hint sees a blank-brand unit; narrowing on a brand it lacks does not", async () => {
+  // The read itself, end to end: the same unit, found or missed purely on
+  // whether the query was narrowed.
+  db.seed("user_data/ws1/inventory/i828", {
+    kind: "device", sku: "FTT-000828", item: "iPhone 15 Pro", storage: "128GB",
+    color: "Blue", condition: "Good", targetSalePrice: 650, deviceStatus: "ready",
+  });
+
+  const full = fakeShopify();
+  assert.equal(
+    await syncProductKey("ws1", "apple|iphone 15 pro", full.graphql, LOCATION, { db: store() }),
+    "synced",
+  );
+  assert.match(db.reads.find(r => r.includes("inventory")) ?? "", /inventory$/, "expected an unnarrowed read");
+
+  // AND WHAT A WRONG HINT ACTUALLY COSTS, which is worse than skipping.
+  // The product has been pushed by now, so a read that finds no members
+  // does not quietly do nothing — it concludes the product has sold out and
+  // ZEROES EVERY VARIANT on the live store. A phone on the shelf, taken off
+  // sale by a query that looked in the wrong place.
+  db.writes.length = 0; db.reads.length = 0;
+  const narrowed = fakeShopify({ existing: true });
+  assert.equal(
+    await syncProductKey("ws1", "apple|iphone 15 pro", narrowed.graphql, LOCATION, { brandHint: "Apple", db: store() }),
+    "zeroed",
+  );
+  const zeroed = narrowed.op("SetInventory")[0].variables.input as { quantities: { quantity: number }[] };
+  assert.equal(zeroed.quantities[0].quantity, 0, "a wrong hint takes live stock off sale");
+});
+
+/* ===================================================================== *
+ * A RUN THAT DID NOTHING MUST NOT REPORT SUCCESS
+ * ===================================================================== */
+
+test("ALL SKIPPED WITH UNITS ELIGIBLE IS RECORDED AS AN ERROR", async () => {
+  // The exact failure: 150 products, every one skipped, nothing failed, and
+  // 33 units listable on the shelf. The panel showed "0 of 150 synced" and
+  // there was nothing anywhere to say the sync had misbehaved.
+  const out = syncRunSummary({ synced: 0, skipped: 150, failed: 0, eligible: 33, now: 7 });
+  assert.match(String(out.lastError), /No eligible units matched their product key/);
+  assert.match(String(out.lastError), /33 unit\(s\) are listable but 150 product\(s\)/);
+  assert.equal(out.lastErrorAt, 7);
+  assert.equal(out.lastSyncSkipped, 150);
+  assert.equal(out.lastSyncEligible, 33);
+});
+
+test("but a shelf with genuinely nothing to list is NOT an error", async () => {
+  // Everything skipped and nothing eligible is a quiet afternoon, not a bug.
+  const out = syncRunSummary({ synced: 0, skipped: 150, failed: 0, eligible: 0, now: 7 });
+  assert.equal(out.lastError, null);
+});
+
+test("and nor is a run that actually pushed something", async () => {
+  const out = syncRunSummary({ synced: 12, skipped: 138, failed: 0, eligible: 33, now: 7 });
+  assert.equal(out.lastError, null);
+  assert.equal(out.lastSyncProducts, 12);
+  assert.equal(out.lastSyncSkipped, 138);
+});
+
+test("a run with failures leaves the per-product error alone", async () => {
+  // recordError has already written the real message and key; clearing it
+  // here would replace "productSet refused: Handle is invalid" with nothing.
+  const out = syncRunSummary({ synced: 3, skipped: 1, failed: 2, eligible: 9, now: 7 });
+  assert.equal("lastError" in out, false);
+  assert.equal(out.lastSyncFailed, 2);
+});
+
+test("every run records all three outcomes, whatever happened", async () => {
+  for (const run of [
+    { synced: 0, skipped: 0, failed: 0, eligible: 0, now: 1 },
+    { synced: 5, skipped: 2, failed: 1, eligible: 9, now: 1 },
+  ]) {
+    const out = syncRunSummary(run);
+    assert.equal(out.lastSyncProducts, run.synced);
+    assert.equal(out.lastSyncSkipped, run.skipped);
+    assert.equal(out.lastSyncFailed, run.failed);
+  }
+});
+
+test("A SKIPPED PRODUCT IS NOT A SUCCESS", async () => {
+  // Counting it as one is precisely how a sync that did nothing 150 times
+  // reported 150 successes.
+  assert.deepEqual(tallyOutcomes(["skipped", "skipped", "skipped"]), { synced: 0, skipped: 3 });
+  assert.deepEqual(tallyOutcomes(["synced", "skipped"]), { synced: 1, skipped: 1 });
+  assert.deepEqual(tallyOutcomes([]), { synced: 0, skipped: 0 });
+});
+
+test("but ZEROING a sold-out product IS — it is a push, not a no-op", async () => {
+  assert.deepEqual(tallyOutcomes(["zeroed", "zeroed"]), { synced: 2, skipped: 0 });
+});
+
+test("storedBrandHint refuses a stored brand that disagrees with the product", async () => {
+  // It goes straight into `where("brand", "==", hint)`. A unit typed
+  // "Samsung" whose name reads as an iPhone would narrow the iPhone
+  // product's read to Samsung documents and find none of it.
+  db.seed("user_data/ws1/inventory/a", phone({ brand: "Samsung", model: "", item: "iPhone 13" }));
+  const shop = fakeShopify();
+  await syncProductKey("ws1", KEY, shop.graphql, LOCATION, { db: store() });
+  const lookup = db.writes.find(w => w.path.includes("/shopifyVariants/"));
+  assert.equal(lookup?.data.brandHint, "", "a disagreeing brand must not become a query value");
 });

@@ -77,8 +77,10 @@ describe('the sync button', () => {
     click(v.button('Sync all to Shopify'));
     await settle();
     expect(onSyncAll).toHaveBeenCalledTimes(1);
-    expect(v.text()).toContain('11 of 12 products synced');
-    expect(v.text()).toContain('1 failed');
+    // ALL THREE OUTCOMES NOW. "11 of 12 synced" hid the difference between
+    // a product that was pushed and one that was silently skipped.
+    expect(v.text()).toContain('11 synced · 0 skipped · 1 failed');
+    expect(v.text()).toContain('of 12 products');
     v.unmount();
   });
 
@@ -244,6 +246,7 @@ describe('why the website is short', () => {
   const skips = {
     candidates: 10,
     listed: 2,
+    sold: 796,
     counts: { not_ready: 2, no_price: 1, no_colour: 1, unknown_brand: 1, ungraded: 2, for_parts: 1 },
   };
 
@@ -269,14 +272,14 @@ describe('why the website is short', () => {
 
   it('says so plainly when nothing is being skipped', () => {
     const v = mount(<ShopifyPanel onSyncAll={noop} onRegisterWebhooks={noHooks}
-      skips={{ candidates: 4, listed: 4, counts: {} }} />);
+      skips={{ candidates: 4, listed: 4, sold: 0, counts: {} }} />);
     expect(v.text()).toContain('Nothing is being skipped');
     v.unmount();
   });
 
   it('shows no block at all for a workspace with no phones', () => {
     const v = mount(<ShopifyPanel onSyncAll={noop} onRegisterWebhooks={noHooks}
-      skips={{ candidates: 0, listed: 0, counts: {} }} />);
+      skips={{ candidates: 0, listed: 0, sold: 0, counts: {} }} />);
     expect(v.text()).not.toContain('would be listed');
     v.unmount();
   });
@@ -284,6 +287,49 @@ describe('why the website is short', () => {
   it('explains that laptops are not in the count, so the figure is not alarming', () => {
     const v = mount(<ShopifyPanel onSyncAll={noop} onRegisterWebhooks={noHooks} skips={skips} />);
     expect(v.text()).toMatch(/not counted/);
+    v.unmount();
+  });
+});
+
+describe('sold stock is shown but not counted', () => {
+  const withSold = {
+    candidates: 33, listed: 33, sold: 796, counts: {},
+  };
+
+  it('is reported as sold, not folded into the candidates', () => {
+    // "33 of 829 phones and tablets would be listed" put 796 long-sold
+    // handsets in the denominator and reported them as not ready.
+    const v = mount(<ShopifyPanel onSyncAll={noop} onRegisterWebhooks={noHooks} skips={withSold} />);
+    expect(v.text()).toContain('33 of 33 phones and tablets would be listed');
+    expect(v.text()).toContain('796');
+    expect(v.text()).toContain('sold (not counted)');
+    v.unmount();
+  });
+
+  it('says nothing about sold stock when there is none', () => {
+    const v = mount(<ShopifyPanel onSyncAll={noop} onRegisterWebhooks={noHooks}
+      skips={{ candidates: 4, listed: 4, sold: 0, counts: {} }} />);
+    expect(v.text()).not.toContain('not counted)');
+    v.unmount();
+  });
+});
+
+describe('a run that did nothing does not look like a run with nothing to do', () => {
+  it('names all three outcomes', async () => {
+    const v = mount(<ShopifyPanel onRegisterWebhooks={noHooks}
+      onSyncAll={async () => ({ products: 150, synced: 0, skipped: 150, failed: 0 })} />);
+    click(v.button('Sync all to Shopify'));
+    await settle();
+    expect(v.text()).toContain('0 synced · 150 skipped · 0 failed');
+    v.unmount();
+  });
+
+  it('and an older server that sends no skipped count still renders', async () => {
+    const v = mount(<ShopifyPanel onRegisterWebhooks={noHooks}
+      onSyncAll={async () => ({ products: 3, synced: 3, failed: 0 })} />);
+    click(v.button('Sync all to Shopify'));
+    await settle();
+    expect(v.text()).toContain('3 synced · 0 skipped · 0 failed');
     v.unmount();
   });
 });

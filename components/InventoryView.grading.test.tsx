@@ -232,3 +232,25 @@ describe('why a device is not on Shopify', () => {
     v.unmount();
   });
 });
+
+describe('a sold device answers "sold"', () => {
+  it('rather than being described as not ready', () => {
+    // The panel reported hundreds of long-sold handsets as "not ready",
+    // which reads as a bug to anybody who knows the stock.
+    const v = mount(view({
+      inventory: [device({
+        item: 'iPhone 15 Pro', storage: '128GB', color: 'Blue', condition: 'Good',
+        targetSalePrice: 650, deviceStatus: 'sold', soldDate: '2026-01-01',
+      })],
+      section: 'sold',
+    }));
+    const btn = Array.from(v.host.querySelectorAll('button')).find(b => b.title === 'More actions')!;
+    act(() => { btn.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    const entry = Array.from(v.host.querySelectorAll('button'))
+      .find(b => (b.textContent || '').includes('Why not on Shopify?'))!;
+    act(() => { entry.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
+    expect(v.text()).toContain('Not listed — sold');
+    expect(v.text()).not.toContain('not ready');
+    v.unmount();
+  });
+});
