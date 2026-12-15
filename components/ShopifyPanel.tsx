@@ -191,8 +191,11 @@ export const ShopifyPanel: React.FC<{
         </button>
         {result && (
           <span className="text-sm text-slate-600 dark:text-slate-300">
-            {result.synced} of {result.products} product{result.products === 1 ? '' : 's'} synced
-            {result.failed ? `, ${result.failed} failed` : ''}.
+            {/* ALL THREE OUTCOMES, ALWAYS. "0 of 150 synced" with nothing
+                failed was the whole of this bug from here: a run that did
+                nothing looked the same as a run with nothing to do. */}
+            {result.synced} synced · {result.skipped ?? 0} skipped · {result.failed} failed
+            {' '}(of {result.products} product{result.products === 1 ? '' : 's'}).
           </span>
         )}
         {error && <span className="text-sm text-rose-600 dark:text-rose-400">{error}</span>}
@@ -273,8 +276,16 @@ export const ShopifyPanel: React.FC<{
           ) : (
             <p className="mt-0.5 text-slate-500 dark:text-slate-400">Nothing is being skipped.</p>
           )}
+          {/* SOLD STOCK, SHOWN BUT NOT COUNTED. Taking hundreds of units
+              out of a total the owner has seen before, with no explanation,
+              is its own small mystery. */}
+          {skips.sold > 0 && (
+            <p className="mt-1.5 text-slate-500 dark:text-slate-400">
+              <span className="font-mono text-xs tabular-nums">{skips.sold}</span> sold (not counted)
+            </p>
+          )}
           <p className="mt-1.5 text-xs text-slate-400">
-            Laptops, desktop PCs and accessories are not counted — they are never synced.
+            Laptops, desktop PCs, accessories and sold stock are not counted — they are never synced.
           </p>
         </div>
       )}

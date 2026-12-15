@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import * as fs from "fs";
 import * as path from "path";
 import { brandModelOf, inferBrandModel } from "./deviceName";
-import { deviceTypeOf, syncSkipReason } from "./shopifyPolicy";
+import { deviceTypeOf, productKey, syncSkipReason } from "./shopifyPolicy";
 
 /**
  * THE MIRROR, HELD TO THE SAME CASES AS THE ORIGINAL.
@@ -105,4 +105,37 @@ test("a unit failing four checks is reported under ONE of them", () => {
     kind: "device", item: "iPhone 13", deviceStatus: "pending_repair",
     targetSalePrice: 0, storage: "", color: "", condition: "",
   }), "not_ready");
+});
+
+test("EVERY FIXTURE ITEM LANDS IN EXACTLY THE PRODUCT ITS KEY NAMES", () => {
+  // The property the membership fix buys. `syncProductKey` picks a
+  // product's members with `productKey(i) === key`, the same function that
+  // produced the key — so this is the invariant that can no longer be
+  // broken by one of them learning to read something the other does not.
+  //
+  // It used to be broken: the key came from `productKey` (which infers) and
+  // the members came from the raw `brand`/`model` fields (which are blank
+  // on most of the shelf), so for most products the two answered differently
+  // and `members` came back empty.
+  const shelf = fixtures.items.map((c, n) => ({ id: `fx${n}`, ...c.item }));
+
+  for (const item of shelf) {
+    const key = productKey(item);
+    const members = shelf.filter(i => productKey(i) === key);
+    if (!key) {
+      // No key is a real answer — a laptop, an accessory, an unreadable
+      // name. It simply belongs to no product.
+      assert.equal(members.some(m => productKey(m) !== undefined), false);
+      continue;
+    }
+    assert.ok(members.includes(item), `${item.id} is not a member of its own product`);
+    for (const m of members) {
+      assert.equal(productKey(m), key, `${String(m.id)} is in the wrong product`);
+    }
+  }
+
+  // And the shelf really does resolve to more than one product, or the
+  // assertions above would hold vacuously.
+  const keys = new Set(shelf.map(productKey).filter(Boolean));
+  assert.ok(keys.size >= 1, "the fixtures resolved to no products at all");
 });

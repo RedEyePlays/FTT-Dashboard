@@ -123,8 +123,10 @@ describe('the breakdown the owner sees', () => {
   });
 
   it('reads in a fixed order with the zeroes left out', () => {
-    expect(describeSkips(shopifySkipBreakdown([dev({ id: 'x', condition: '' }), dev({ id: 'y', deviceStatus: 'sold', soldDate: '2026-01-01' })])))
-      .toBe('1 not ready · 1 ungraded');
+    expect(describeSkips(shopifySkipBreakdown([
+      dev({ id: 'x', condition: '' }),
+      dev({ id: 'y', deviceStatus: 'pending_repair' }),
+    ]))).toBe('1 not ready · 1 ungraded');
   });
 
   it('says nothing at all when nothing is skipped', () => {
@@ -133,7 +135,7 @@ describe('the breakdown the owner sees', () => {
 
   it('an empty shelf is not a crash', () => {
     const b = shopifySkipBreakdown([]);
-    expect(b).toEqual({ candidates: 0, listed: 0, counts: {} });
+    expect(b).toEqual({ candidates: 0, listed: 0, sold: 0, counts: {} });
   });
 });
 
@@ -145,5 +147,69 @@ describe('every reason can be shown and acted on', () => {
       expect(SKIP_LABEL[r]).toBeTruthy();
       expect(SKIP_FIX[r].length).toBeGreaterThan(20);
     }
+  });
+});
+
+
+describe('SOLD STOCK IS NOT A UNIT WAITING TO GO UP', () => {
+  const dev = (p: Record<string, unknown>) => ({
+    kind: 'device', item: 'iPhone 13', storage: '128GB', color: 'Blue',
+    condition: 'Good', targetSalePrice: 650, deviceStatus: 'ready', ...p,
+  } as unknown as InventoryItem);
+
+  it('answers "sold", not "not ready"', () => {
+    // The panel read "33 of 829 phones and tablets would be listed", with
+    // the other 796 reported as not ready — almost all of them handsets
+    // sold months ago. An owner seeing their sold SKUs described that way
+    // reasonably reads it as a bug.
+    expect(shopifySkipReason(dev({ deviceStatus: 'sold', soldDate: '2026-01-01' }))).toBe('sold');
+    expect(shopifySkipReason(dev({ soldDate: '2026-01-01' }))).toBe('sold');
+    expect(shopifySkipReason(dev({ deviceStatus: 'sold' }))).toBe('sold');
+  });
+
+  it('and an UNSOLD unit on the bench or on layaway is still "not ready"', () => {
+    for (const status of ['pending_repair', 'pending_purchase', 'reserved', 'returned']) {
+      expect(shopifySkipReason(dev({ deviceStatus: status, soldDate: '' }))).toBe('not_ready');
+    }
+  });
+
+  it('is out of candidates and out of every reason count', () => {
+    const b = shopifySkipBreakdown([
+      dev({ id: 'live' }),
+      dev({ id: 'bench', deviceStatus: 'pending_repair' }),
+      dev({ id: 's1', deviceStatus: 'sold', soldDate: '2026-01-01' }),
+      dev({ id: 's2', soldDate: '2026-02-02' }),
+      // A sold unit that is ALSO missing a colour must not reappear under
+      // `no_colour` — sold is checked first, and it is checked once.
+      dev({ id: 's3', soldDate: '2026-03-03', color: '', condition: '' }),
+    ]);
+    expect(b.candidates).toBe(2);
+    expect(b.listed).toBe(1);
+    expect(b.sold).toBe(3);
+    expect(b.counts).toEqual({ not_ready: 1 });
+    expect(b.counts.sold).toBeUndefined();
+  });
+
+  it('is still REPORTED, so hundreds of units do not just vanish', () => {
+    // Taking 796 out of a total the owner has seen before, with no
+    // explanation, is its own small mystery.
+    const b = shopifySkipBreakdown([dev({ id: 's', soldDate: '2026-01-01' })]);
+    expect(b.sold).toBe(1);
+  });
+
+  it('and the one-device answer says so plainly', () => {
+    expect(SKIP_LABEL.sold).toBe('sold');
+    expect(SKIP_FIX.sold).toMatch(/sold/i);
+  });
+
+  it('the numbers still add up to the candidates', () => {
+    const shelf = [
+      dev({ id: 'a' }), dev({ id: 'b', condition: '' }),
+      dev({ id: 'c', soldDate: '2026-01-01' }),
+      dev({ id: 'lap', deviceType: 'Laptop' }),
+    ];
+    const b = shopifySkipBreakdown(shelf);
+    const skipped = Object.values(b.counts).reduce((s, n) => s + (n ?? 0), 0);
+    expect(b.listed + skipped).toBe(b.candidates);
   });
 });

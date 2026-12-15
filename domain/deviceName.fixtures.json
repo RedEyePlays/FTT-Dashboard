@@ -635,7 +635,7 @@
         "targetSalePrice": 650,
         "deviceStatus": "sold"
       },
-      "expect": "not_ready"
+      "expect": "sold"
     },
     {
       "why": "sold by date alone",
@@ -659,7 +659,7 @@
         "targetSalePrice": 650,
         "deviceStatus": "ready"
       },
-      "expect": "not_ready"
+      "expect": "sold"
     },
     {
       "why": "no price",
@@ -1019,7 +1019,7 @@
         "targetSalePrice": 0,
         "deviceStatus": "sold"
       },
-      "expect": "not_ready"
+      "expect": "sold"
     },
     {
       "why": "wrong type beats not ready",
@@ -1045,6 +1045,102 @@
         "deviceType": "Laptop"
       },
       "expect": "wrong_type"
+    },
+    {
+      "why": "sold beats not ready",
+      "item": {
+        "id": "x",
+        "kind": "device",
+        "sku": "FTT-000828",
+        "item": "iPhone 15 Pro",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "2026-01-01",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "128GB",
+        "color": "Blue",
+        "condition": "Good",
+        "targetSalePrice": 650,
+        "deviceStatus": "sold"
+      },
+      "expect": "sold"
+    },
+    {
+      "why": "a sold date alone is sold",
+      "item": {
+        "id": "x",
+        "kind": "device",
+        "sku": "FTT-000828",
+        "item": "iPhone 15 Pro",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "2026-01-01",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "128GB",
+        "color": "Blue",
+        "condition": "Good",
+        "targetSalePrice": 650,
+        "deviceStatus": "ready"
+      },
+      "expect": "sold"
+    },
+    {
+      "why": "pending repair and UNSOLD is still not ready",
+      "item": {
+        "id": "x",
+        "kind": "device",
+        "sku": "FTT-000828",
+        "item": "iPhone 15 Pro",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "128GB",
+        "color": "Blue",
+        "condition": "Good",
+        "targetSalePrice": 650,
+        "deviceStatus": "pending_repair"
+      },
+      "expect": "not_ready"
+    },
+    {
+      "why": "reserved and unsold is still not ready",
+      "item": {
+        "id": "x",
+        "kind": "device",
+        "sku": "FTT-000828",
+        "item": "iPhone 15 Pro",
+        "imei": "",
+        "date": "2026-11-02",
+        "boughtFrom": "",
+        "purchaseCost": 300,
+        "repairCost": 0,
+        "soldDate": "",
+        "soldTo": "",
+        "salePrice": 0,
+        "notes": "",
+        "storage": "128GB",
+        "color": "Blue",
+        "condition": "Good",
+        "targetSalePrice": 650,
+        "deviceStatus": "reserved"
+      },
+      "expect": "not_ready"
     }
   ]
 }

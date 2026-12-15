@@ -5,7 +5,7 @@ import * as admin from "firebase-admin";
 import {
   SHOPIFY_API_VERSION, ShopifyProductPayload, ThrottleStatus,
   backoffMs, buildProductPayload, inventoryQuantitiesInput, isSyncable,
-  payloadHash, productKeysToRecompute, shouldSkipSync, syncEnabled,
+  payloadHash, productKey, productKeysToRecompute, shouldSkipSync, syncEnabled,
 } from "./shopifyPolicy";
 
 /**
@@ -417,7 +417,6 @@ export async function syncProductKey(
 ): Promise<"synced" | "zeroed" | "skipped"> {
   const now = opts.now ?? Date.now();
   const store = opts.db ?? db();
-  const [brand, model] = key.split("|");
 
   /*
    * WHICH DOCUMENTS TO READ.
@@ -425,23 +424,27 @@ export async function syncProductKey(
    * The backfill has already read the whole collection once and hands the
    * rows in — one scan for every product rather than one per product.
    *
-   * The trigger has not, and must not: a full scan on every inventory write
-   * would be hundreds of document reads per keystroke-sized edit, and a
-   * bulk retag of thirty phones would pay it thirty times before the
-   * debounce ever gets a chance to help. So it narrows on the raw brand
-   * string from the document that fired — one equality on one field, no
-   * composite index — and the rest of the matching is in memory.
+   * The trigger has not. Where it CAN narrow it does: one equality on the
+   * stored `brand`, no composite index, and the rest of the matching in
+   * memory. A full scan on every inventory write would otherwise be hundreds
+   * of document reads per keystroke-sized edit.
+   *
+   * IT NARROWS ONLY WHEN THE STORED BRAND IS THE KEY'S BRAND. Since #259 a
+   * product's brand is usually INFERRED from the item name, and the stored
+   * field is blank — there is nothing to put in a `where` clause, and
+   * narrowing on a blank would read nothing at all. So the caller passes no
+   * hint for those, and this falls back to reading the whole collection.
+   *
+   * THAT READ COSTS REAL MONEY AND IT IS ACCEPTED DELIBERATELY. One write to
+   * a blank-brand device reads every inventory document in the workspace —
+   * ~830 at the time of writing, against a Firestore free tier of 50,000
+   * reads a day. The debounce (DEBOUNCE_MS) keeps a bulk edit from paying it
+   * per unit. At ten times this shelf size it would want fixing properly,
+   * which means a normalized brand field written on every save and a
+   * backfill to populate it: a separate change, deliberately not this one.
    *
    * MATCHED ON THE NORMALIZED VALUE, so "iPhone 13 " and "iphone 13" are one
    * product: the same rule `groupKey` uses, applied to the read.
-   *
-   * THE LIMIT OF THAT, SAID OUT LOUD: a brand written two ways ("Apple" and
-   * "apple") is two queries' worth of documents, so a unit under the other
-   * spelling is not seen by the trigger and its sibling's count is short by
-   * one until the backfill runs. Model casing — the one that actually drifts,
-   * being typed rather than picked — is handled, because the model filter is
-   * in memory. Fixing brand casing properly means a normalized field on the
-   * record and a backfill to populate it, which is its own change.
    */
   const items = opts.items ?? await (async () => {
     const hint = (opts.brandHint ?? "").trim();
@@ -452,8 +455,23 @@ export async function syncProductKey(
     return snap.docs.map(d => ({ id: d.id, ...d.data() } as Record<string, unknown>));
   })();
 
-  const norm = (v: unknown) => String(v ?? "").trim().toLowerCase().replace(/\s+/g, " ");
-  const members = items.filter(i => norm(i.brand) === brand && norm(i.model) === model);
+  /*
+   * MEMBERSHIP IS DECIDED BY THE SAME FUNCTION THAT MADE THE KEY.
+   *
+   * This line used to match on the stored `brand` and `model` fields while
+   * the key was built by `productKey`, which since #259 infers both from the
+   * item name. Almost no record has those fields filled in, so for most of
+   * the shelf the filter matched NOTHING: `members` was empty,
+   * `buildProductPayload([])` returned null, there was no prior handle to
+   * zero out, and the function returned "skipped". That is the whole of
+   * "0 of 150 products synced" with no failures — the sync did nothing, 150
+   * times, and reported success each time.
+   *
+   * Asking `productKey` is not a tidier spelling of the old filter, it is
+   * the point: the key and the membership test can no longer disagree,
+   * whatever `productKey` learns to read next.
+   */
+  const members = items.filter(i => productKey(i) === key);
 
   const payload = buildProductPayload(members);
   const stateRef = store.doc(`user_data/${ws}/shopifySync/${encodeURIComponent(key)}`);
@@ -486,7 +504,7 @@ export async function syncProductKey(
   // identified and the oversell stays open. Written here because this is the
   // only moment the two ids are in the same place.
   const bySku = new Map(variants.filter(v => v.sku && v.variantId).map(v => [v.sku, v.variantId]));
-  await recordVariants(store, ws, key, payload, bySku, now);
+  await recordVariants(store, ws, key, payload, bySku, now, members);
 
   await stateRef.set(
     {
@@ -542,10 +560,11 @@ export const variantNumericId = (gid: string): string => (/(\d+)\s*$/.exec(gid |
 async function recordVariants(
   store: Db,
   ws: string,
-  productKey: string,
+  ownerKey: string,
   payload: ShopifyProductPayload,
   bySku: Map<string, string>,
   now: number,
+  members: Record<string, unknown>[],
 ): Promise<void> {
   const batch = store.batch();
   let writes = 0;
@@ -555,17 +574,45 @@ async function recordVariants(
     batch.set(store.doc(`user_data/${ws}/shopifyVariants/${id}`), {
       variantId: id,
       groupKey: v.groupKey,
-      productKey,
+      productKey: ownerKey,
       handle: payload.handle,
       sku: v.sku,
-      // The RAW brand as the units spell it (`payload.vendor` is
-      // `item.brand` untouched), not the normalized one in the key.
-      brandHint: payload.vendor,
+      /*
+       * THE STORED BRAND, OR NOTHING — never the inferred one.
+       *
+       * This is read back by shopifyOrders.ts's `groupMembers`, which puts
+       * it straight into `where("brand", "==", hint)`. Since #259
+       * `payload.vendor` can be an INFERRED brand ("Apple" read out of
+       * "iPhone 15 Pro") while the stored field is blank, and that query
+       * matches no documents at all — so an order for such a product would
+       * find no unit to reserve and raise an unfulfillable alert for a phone
+       * sitting on the shelf.
+       *
+       * Empty means "do not narrow", and `groupMembers` already falls back
+       * to the full collection for it. Slower, and correct.
+       */
+      brandHint: storedBrandHint(members, payload.vendor),
       updatedAt: now,
     }, { merge: true });
     writes++;
   }
   if (writes) await batch.commit();
+}
+
+/**
+ * A brand string a Firestore equality query can be trusted with.
+ *
+ * Returns the stored `brand` only when some member of the product actually
+ * carries it AND it is the brand the product is listed under. Anything else
+ * returns "", which every consumer reads as "read the whole collection".
+ */
+function storedBrandHint(members: Record<string, unknown>[], vendor: string): string {
+  const want = vendor.trim().toLowerCase().replace(/\s+/g, " ");
+  if (!want) return "";
+  const stored = members
+    .map(m => String(m.brand ?? "").trim())
+    .find(b => b && b.toLowerCase().replace(/\s+/g, " ") === want);
+  return stored ?? "";
 }
 
 /**
@@ -616,11 +663,7 @@ export const shopifyInventorySync = onDocumentWritten(
 
     const ws = event.params.ws as string;
     for (const key of keys) {
-      // The RAW brand, from whichever side of the write carries the key —
-      // the query above narrows on the stored string, not the normalized one.
-      const brandHint = [after, before]
-        .map(i => String(i?.brand ?? "").trim())
-        .find(b => b && b.toLowerCase().replace(/\s+/g, " ") === key.split("|")[0]);
+      const brandHint = narrowableBrand(before, after, key);
       try {
         await syncProductKey(ws, key, callShopify, locationId, { brandHint });
       } catch (e) {
@@ -631,6 +674,91 @@ export const shopifyInventorySync = onDocumentWritten(
     }
   }
 );
+
+/**
+ * The stored brand this write can safely narrow the read on, or undefined.
+ *
+ * ONLY WHEN A STORED BRAND IS THE KEY'S BRAND. Since #259 a product's brand
+ * is usually INFERRED from the item name while the stored field is blank,
+ * and there is nothing to put in a `where` clause — narrowing on a blank
+ * reads nothing, which is how a product silently ends up with no members.
+ * Undefined means "read the whole collection", which is slower and right.
+ *
+ * It also refuses a stored brand that DISAGREES with the key: a unit typed
+ * as "Samsung" whose name reads as an iPhone would otherwise narrow the
+ * iPhone product's read to Samsung documents and find none of it.
+ *
+ * Exported for its tests: this one line decides whether a trigger sees the
+ * shelf or sees nothing, and it is not reachable through the trigger itself
+ * without the Cloud Functions params runtime.
+ */
+export type SyncOutcome = "synced" | "zeroed" | "skipped";
+
+/**
+ * How many products a run actually did something to.
+ *
+ * "zeroed" COUNTS AS SYNCED: taking a sold-out product's variants to 0 is a
+ * push to Shopify, not a no-op. "skipped" is the one that means nothing
+ * happened, and counting it as a success is precisely how a sync that did
+ * nothing 150 times reported 150 successes.
+ */
+export function tallyOutcomes(outcomes: SyncOutcome[]): { synced: number; skipped: number } {
+  let synced = 0;
+  let skipped = 0;
+  for (const o of outcomes) {
+    if (o === "skipped") skipped++; else synced++;
+  }
+  return { synced, skipped };
+}
+
+/**
+ * WHAT A FINISHED BACKFILL RECORDS — and whether it admits to having failed.
+ *
+ * "0 of 150 products synced", no failures, 33 units eligible on the shelf:
+ * that is what this bug looked like from the Settings panel, and there was
+ * nothing anywhere to say otherwise. Two things change that.
+ *
+ * `skipped` IS COUNTED AND KEPT, so the shape of a run is visible instead of
+ * a run that did nothing looking exactly like a run with nothing to do.
+ *
+ * AND THE SERVER CHECKS ITS OWN WORK. It has just read every inventory
+ * document, so it knows how many units IT considers listable. If that is
+ * more than zero and nothing was pushed, the two halves of this function
+ * disagree with each other — that is a bug, not a quiet afternoon — and it
+ * is written where the panel already looks for errors.
+ *
+ * Pure, and exported, because it is the part of the backfill worth pinning:
+ * the loop around it needs auth, secrets and the params runtime.
+ */
+export function syncRunSummary(run: {
+  synced: number; skipped: number; failed: number; eligible: number; now: number;
+}): Record<string, unknown> {
+  const wentNowhere = run.synced === 0 && run.failed === 0 && run.eligible > 0;
+  const message = "No eligible units matched their product key on the server — "
+    + `${run.eligible} unit(s) are listable but ${run.skipped} product(s) were all skipped. `
+    + "This is a bug in the sync, not a problem with your stock.";
+  return {
+    lastSyncAt: run.now,
+    lastSyncProducts: run.synced,
+    lastSyncSkipped: run.skipped,
+    lastSyncFailed: run.failed,
+    lastSyncEligible: run.eligible,
+    ...(wentNowhere
+      ? { lastError: message, lastErrorAt: run.now, lastErrorKey: "" }
+      : run.failed ? {} : { lastError: null }),
+  };
+}
+
+export function narrowableBrand(
+  before: Record<string, unknown> | undefined,
+  after: Record<string, unknown> | undefined,
+  key: string,
+): string | undefined {
+  const want = key.split("|")[0];
+  return [after, before]
+    .map(i => String(i?.brand ?? "").trim())
+    .find(b => b && b.toLowerCase().replace(/\s+/g, " ") === want);
+}
 
 async function recordError(ws: string, key: string, e: unknown): Promise<void> {
   const message = e instanceof Error ? e.message : String(e);
@@ -692,25 +820,26 @@ export const shopifySyncAll = onCall(
       if (key.includes("|")) keys.add(key);
     }
 
-    let synced = 0;
+    const outcomes: SyncOutcome[] = [];
     let failed = 0;
     const now = Date.now();
     for (const key of keys) {
       try {
         // `now` is passed so the debounce cannot skip a product inside one
         // backfill run — every key here is being asked for deliberately.
-        const outcome = await syncProductKey(ws, key, callShopify, locationId, { items, now });
-        if (outcome !== "skipped") synced++;
+        outcomes.push(await syncProductKey(ws, key, callShopify, locationId, { items, now }));
       } catch (e) {
         failed++;
         await recordError(ws, key, e);
       }
     }
+    const { synced, skipped } = tallyOutcomes(outcomes);
 
+    const eligible = items.filter(isSyncable).length;
     await db().doc(`user_data/${ws}/meta/shopify`).set(
-      { lastSyncAt: now, lastSyncProducts: synced, lastSyncFailed: failed, ...(failed ? {} : { lastError: null }) },
+      syncRunSummary({ synced, skipped, failed, eligible, now }),
       { merge: true },
     );
-    return { products: keys.size, synced, failed };
+    return { products: keys.size, synced, skipped, failed, eligible };
   }
 );
