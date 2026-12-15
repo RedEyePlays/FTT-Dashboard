@@ -1,0 +1,220 @@
+name: Deploy Cloud Functions
+
+# MANUAL ONLY. Deliberately not `on: push` the way firebase-hosting.yml is.
+#
+# Hosting ships static files: a bad one is replaced by the next deploy and
+# nothing is lost in between. Functions are not that. This deploy carries the
+# Shopify sync and the order webhook, so a run can start pushing products to a
+# live store, change Secret Manager, and move the URL Shopify posts orders to.
+# That is a decision somebody should make on purpose, by pressing a button,
+# not something that happens because a README typo landed on main.
+on:
+  workflow_dispatch:
+
+# One deploy at a time. Two overlapping runs would race each other through
+# Secret Manager and the function rollout, and the loser's half-applied state
+# is the kind of thing nobody can reconstruct afterwards.
+concurrency:
+  group: deploy-functions
+  cancel-in-progress: false
+
+env:
+  # Pinned rather than floating, so a deploy that worked last week still works
+  # today. Matches the root package.json's devDependency; bump both together.
+  FIREBASE_TOOLS: firebase-tools@15.28.1
+  FIREBASE_PROJECT: ftt-dashboardgit-0945496-a85e0
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # `firebase deploy` runs firebase.json's predeploy hook, which is
+      # `npm --prefix functions run build` (tsc). That needs the functions'
+      # own dependencies, and ONLY those — the root app's are not involved in
+      # a functions deploy.
+      - name: Install function dependencies
+        run: npm ci
+        working-directory: functions
+
+      # THE CONFIG THE FUNCTIONS READ AT DEPLOY TIME.
+      #
+      # `defineString` params are resolved from functions/.env when the
+      # deploy packages the code, so this file has to exist in the job. It is
+      # gitignored (functions/.gitignore) and written fresh here — it is never
+      # committed, and this step must never be changed to print it.
+      #
+      # None of these five are secrets: a public store domain, a client id
+      # that is half of a credential pair, a warehouse id and a workspace id.
+      # The two real secrets live in Secret Manager and are handled below.
+      - name: Write functions/.env
+        env:
+          # Through the environment rather than interpolated into the script
+          # body: a `${{ }}` expression is pasted in as raw text before bash
+          # ever sees it, so a value containing a quote or a backtick would be
+          # executing, not assigning. Nothing here is attacker-controlled
+          # today; the habit is what keeps that true.
+          SHOPIFY_WEBHOOK_URL: ${{ secrets.SHOPIFY_WEBHOOK_URL }}
+        run: |
+          set -euo pipefail
+          cat > functions/.env <<'EOF'
+          SHOPIFY_CLIENT_ID=74312c188b42afb9131aad66e0249503
+          SHOPIFY_STORE_DOMAIN=0f7kqy-p0.myshopify.com
+          SHOPIFY_LOCATION_ID=gid://shopify/Location/83827884256
+          SHOPIFY_WORKSPACE_ID=QhB7mhwkeqdIbXYPRcn3c9CwzIr2
+          SHOPIFY_SYNC=on
+          EOF
+          printf 'SHOPIFY_WEBHOOK_URL=%s\n' "${SHOPIFY_WEBHOOK_URL:-}" >> functions/.env
+          if [ -n "${SHOPIFY_WEBHOOK_URL:-}" ]; then
+            echo "SHOPIFY_WEBHOOK_URL is set."
+          else
+            echo "SHOPIFY_WEBHOOK_URL is EMPTY — expected on the first run (see the summary at the end)."
+          fi
+
+      # THE TWO SECRET MANAGER SECRETS, SEEDED BEFORE THE DEPLOY TOUCHES THEM.
+      #
+      # shopifySync.ts and shopifyOrders.ts both declare SHOPIFY_CLIENT_SECRET
+      # and SHOPIFY_ADMIN_TOKEN with `defineSecret` and list them in
+      # `secrets:`. If either does not exist, `firebase deploy` stops and ASKS
+      # for a value — and a workflow has nobody to answer, so the run hangs or
+      # dies on a prompt rather than on anything informative.
+      #
+      # `--non-interactive` is on every firebase call below for the same
+      # reason: a prompt in CI is a hang, and a hang is a mystery.
+      - name: Seed the Shopify client secret
+        env:
+          SHOPIFY_CLIENT_SECRET: ${{ secrets.SHOPIFY_CLIENT_SECRET }}
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SHOPIFY_CLIENT_SECRET:-}" ]; then
+            echo "No SHOPIFY_CLIENT_SECRET repository secret — leaving Secret Manager as it is."
+            echo "(Fine if you set it by hand. If the deploy then asks for it, that is why.)"
+            exit 0
+          fi
+          # --data-file=- so the value arrives on stdin and never appears in a
+          # command line, which is visible in process listings.
+          printf '%s' "$SHOPIFY_CLIENT_SECRET" \
+            | npx --yes "$FIREBASE_TOOLS" functions:secrets:set SHOPIFY_CLIENT_SECRET \
+                --data-file=- --project "$FIREBASE_PROJECT" --non-interactive
+          echo "SHOPIFY_CLIENT_SECRET updated."
+
+      # SHOPIFY_ADMIN_TOKEN MUST STAY EFFECTIVELY EMPTY, and that is a rule
+      # about behaviour, not tidiness. shopifySync.ts's accessToken() reads it
+      # FIRST:
+      #
+      #     const direct = SHOPIFY_ADMIN_TOKEN.value().trim();
+      #     if (direct) return direct;
+      #
+      # Any non-blank value silently wins over the client-credentials grant
+      # this store actually uses. The `.trim()` is the way out: a value that
+      # trims to empty is treated as absent.
+      #
+      # WHY A SINGLE SPACE RATHER THAN NOTHING: Secret Manager refuses a
+      # zero-byte payload, so "truly empty" is not on offer. One space is one
+      # byte, legal, and trims to "".
+      #
+      # IT IS ONLY EVER CREATED, NEVER OVERWRITTEN. If a real token is ever
+      # set — a legacy custom app's non-expiring token — this must not stamp
+      # a space over it on the next run.
+      - name: Ensure the admin token exists but stays blank
+        env:
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          # Output is discarded on purpose: `secrets:access` PRINTS THE VALUE,
+          # and a workflow log is not the place for it. Only the exit code is
+          # read.
+          if npx --yes "$FIREBASE_TOOLS" functions:secrets:access SHOPIFY_ADMIN_TOKEN \
+               --project "$FIREBASE_PROJECT" --non-interactive >/dev/null 2>&1; then
+            echo "SHOPIFY_ADMIN_TOKEN already exists — left untouched."
+          else
+            printf ' ' \
+              | npx --yes "$FIREBASE_TOOLS" functions:secrets:set SHOPIFY_ADMIN_TOKEN \
+                  --data-file=- --project "$FIREBASE_PROJECT" --non-interactive
+            echo "SHOPIFY_ADMIN_TOKEN created blank (one space), so client credentials are used."
+          fi
+
+      - name: Deploy functions
+        env:
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          # Teed so the next step can find the function URL in it. `set -o
+          # pipefail` above is what makes a failing deploy still fail the step
+          # rather than being masked by tee's success.
+          npx --yes "$FIREBASE_TOOLS" deploy --only functions \
+            --project "$FIREBASE_PROJECT" --non-interactive 2>&1 | tee deploy.log
+
+      # THE WEBHOOK URL, PUT WHERE IT CAN BE COPIED WITHOUT READING A LOG.
+      #
+      # This is the whole point of the workflow: the URL is what Shopify posts
+      # orders to, it is not guessable (a gen-2 function may land on
+      # cloudfunctions.net or on a run.app host with a generated hash), and
+      # registering a webhook against a wrong URL fails SILENTLY — no error,
+      # no orders, stock drifting out of date until somebody notices.
+      #
+      # `|| true` throughout: the deploy has already succeeded by this point,
+      # and failing the run because a convenience grep found nothing would
+      # report a successful deploy as a failure.
+      - name: Report the webhook URL
+        if: success()
+        env:
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+          SHOPIFY_WEBHOOK_URL: ${{ secrets.SHOPIFY_WEBHOOK_URL }}
+        run: |
+          set -uo pipefail
+          # THREE WAYS TO FIND IT, because the shape is not fixed: a gen-2
+          # function lands on cloudfunctions.net/<name> or on a run.app host
+          # with a generated hash, and the deploy's wording has changed
+          # between firebase-tools versions.
+          #   1. a URL with the function's name inside it (both shapes do);
+          #   2. any https URL on a line that mentions the function;
+          #   3. ask the API.
+          URL="$(grep -Eio 'https://[A-Za-z0-9._/-]*shopifyorderswebhook[A-Za-z0-9._/-]*' deploy.log | head -1 || true)"
+          if [ -z "$URL" ]; then
+            URL="$(grep -i shopifyorderswebhook deploy.log \
+                   | grep -Eo 'https://[A-Za-z0-9._/-]+' | head -1 || true)"
+          fi
+          if [ -z "$URL" ]; then
+            URL="$(npx --yes "$FIREBASE_TOOLS" functions:list --project "$FIREBASE_PROJECT" --non-interactive 2>/dev/null \
+                   | grep -i shopifyorderswebhook | grep -Eo 'https://[A-Za-z0-9._/-]+' | head -1 || true)"
+          fi
+          {
+            echo "## Cloud Functions deployed"
+            echo
+            if [ -n "$URL" ]; then
+              echo '### `shopifyOrdersWebhook`'
+              echo
+              echo '```'
+              echo "$URL"
+              echo '```'
+            else
+              echo "Could not find the \`shopifyOrdersWebhook\` URL automatically."
+              echo "Open the deploy step's log and look for \`Function URL\`."
+            fi
+            echo
+            if [ -z "${SHOPIFY_WEBHOOK_URL:-}" ]; then
+              echo "### Next: close the loop"
+              echo
+              echo "\`SHOPIFY_WEBHOOK_URL\` is not set, which is expected on a first run —"
+              echo "the URL above did not exist until this deploy created it."
+              echo
+              echo "1. Save the URL above as a repository secret named \`SHOPIFY_WEBHOOK_URL\`."
+              echo "2. Run this workflow again, so the functions pick it up."
+              echo "3. Settings → Integrations → **Register order webhooks**."
+            else
+              echo "\`SHOPIFY_WEBHOOK_URL\` is set. If it does not match the URL above,"
+              echo "update the repository secret and run this workflow again —"
+              echo "a webhook registered against the wrong URL fails silently."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "shopifyOrdersWebhook: ${URL:-not found}"
