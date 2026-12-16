@@ -3,10 +3,10 @@ import { onCall, HttpsError, CallableRequest } from "firebase-functions/v2/https
 import { defineSecret, defineString } from "firebase-functions/params";
 import * as admin from "firebase-admin";
 import {
-  SHOPIFY_API_VERSION, ShopifyProductPayload, ThrottleStatus,
+  GroupImage, SHOPIFY_API_VERSION, ShopifyProductPayload, ThrottleStatus,
   backoffMs, buildProductPayload, inventoryQuantitiesInput, isSyncable,
-  inventoryIdempotencyKey, payloadHash, productKey, productKeysToRecompute,
-  shouldSkipSync, syncEnabled,
+  inventoryIdempotencyKey, legacyHandles, payloadHash, productKey,
+  productKeysToRecompute, shouldSkipSync, syncEnabled,
 } from "./shopifyPolicy";
 
 /**
@@ -238,6 +238,7 @@ const PRODUCT_BY_HANDLE = `#graphql
       variants(first: 100) {
         nodes { id sku inventoryItem { id } }
       }
+      media(first: 1) { nodes { id } }
     }
   }`;
 
@@ -279,6 +280,8 @@ interface ExistingProduct {
   id: string;
   status: string;
   variants: { id: string; sku: string; inventoryItemId: string }[];
+  /** Does it have any media at all? Decides whether we may send pictures. */
+  hasMedia: boolean;
 }
 
 async function readProduct(graphql: GraphqlFn, handle: string): Promise<ExistingProduct | undefined> {
@@ -293,7 +296,28 @@ async function readProduct(graphql: GraphqlFn, handle: string): Promise<Existing
       sku: String(v.sku ?? ""),
       inventoryItemId: String(v.inventoryItem?.id ?? ""),
     })),
+    hasMedia: ((p.media?.nodes ?? []) as unknown[]).length > 0,
   };
+}
+
+/**
+ * Find the product, at this handle or at one it used to have.
+ *
+ * See `legacyHandles`. The extra reads only happen for a product that is NOT
+ * at its current handle, which after the first sync of each renamed model is
+ * the nineteen drafts and nothing else.
+ */
+async function findProduct(
+  graphql: GraphqlFn,
+  handle: string,
+): Promise<{ product: ExistingProduct; handle: string } | undefined> {
+  const here = await readProduct(graphql, handle);
+  if (here) return { product: here, handle };
+  for (const old of legacyHandles(handle)) {
+    const found = await readProduct(graphql, old);
+    if (found) return { product: found, handle: old };
+  }
+  return undefined;
 }
 
 /**
@@ -312,16 +336,43 @@ async function readProduct(graphql: GraphqlFn, handle: string): Promise<Existing
  * uploaded in Shopify is not overwritten by a shelf snapshot on the next
  * write.
  */
+/** A file entry for Shopify, with the credit in the alt text. */
+function fileFor(title: string, image: GroupImage): Record<string, unknown> {
+  // THE CREDIT IN THE ALT TEXT TOO, for a stock photo. The description
+  // carries it on the page (shopifyPolicy.ts's buildProductPayload); this
+  // keeps it attached to the file itself, so it survives somebody later
+  // reusing the image elsewhere in Shopify. A real photo is the shop's own
+  // and gets the plain title — there is nobody to credit.
+  const alt = image.credit ? `${title} — photo: ${image.credit}` : title;
+  return { originalSource: image.url, contentType: "IMAGE", alt };
+}
+
 async function upsertProduct(
   graphql: GraphqlFn,
   payload: ShopifyProductPayload,
   locationId: string,
   intent: { storeDomain: string; epoch: number },
 ): Promise<{ sku: string; variantId: string }[]> {
-  const existing = await readProduct(graphql, payload.handle);
+  const found = await findProduct(graphql, payload.handle);
+  const existing = found?.product;
+  // THE HANDLE THAT IS ALREADY ON THE STORE WINS. A handle never moves, so a
+  // product first pushed as `ftt-apple-iphone-14` stays there even though the
+  // model now reads "iPhone 14 Plus" — otherwise this write creates a second
+  // product and the first one keeps advertising a phone that is sold.
+  const handle = found?.handle ?? payload.handle;
+
+  // PICTURES ARE SENT ON CREATE, AND TO A PRODUCT THAT HAS NONE.
+  //
+  // `productSet` is declarative, so a `files` list sent on every sync would
+  // overwrite a better photo somebody uploaded in Shopify. The original rule
+  // was therefore "on create only" — but that leaves the nineteen drafts
+  // already on the store with no image for ever, which is the whole thing
+  // this change is meant to fix. "Has no media at all" is the narrowest
+  // widening that fixes them: there is nothing of the owner's to overwrite.
+  const sendImages = !existing || !existing.hasMedia;
 
   const input: Record<string, unknown> = {
-    handle: payload.handle,
+    handle,
     title: payload.title,
     descriptionHtml: payload.descriptionHtml,
     productType: payload.productType,
@@ -332,27 +383,30 @@ async function upsertProduct(
       price: v.price,
       sku: v.sku,
       inventoryItem: { tracked: true },
+      ...(sendImages && v.image ? { file: fileFor(payload.title, v.image) } : {}),
     })),
   };
   if (!existing) {
     // NEW PRODUCTS ARE NOT BUYABLE. See this file's header.
     input.status = "DRAFT";
-    if (payload.image) {
-      // THE CREDIT IN THE ALT TEXT TOO, for a stock photo. The description
-      // carries it on the page (shopifyPolicy.ts's buildProductPayload); this
-      // keeps it attached to the file itself, so it survives somebody later
-      // reusing the image elsewhere in Shopify. A real photo is the shop's
-      // own and gets the plain title — there is nobody to credit.
-      const alt = payload.image.credit
-        ? `${payload.title} — photo: ${payload.image.credit}`
-        : payload.title;
-      input.files = [{ originalSource: payload.image.url, contentType: "IMAGE", alt }];
+  }
+  if (sendImages) {
+    // Every distinct picture, deduplicated: Shopify needs a variant's file to
+    // be among the product's own media, and two colours can share one render
+    // when the library had only a colourless file for the model.
+    const seen = new Map<string, GroupImage>();
+    if (payload.image) seen.set(payload.image.url, payload.image);
+    for (const v of payload.variants) {
+      if (v.image && !seen.has(v.image.url)) seen.set(v.image.url, v.image);
+    }
+    if (seen.size) {
+      input.files = [...seen.values()].map(img => fileFor(payload.title, img));
     }
   }
 
   const body = await graphql(PRODUCT_SET, {
     input,
-    identifier: { handle: payload.handle },
+    identifier: { handle },
   });
   const result = (body.data?.productSet ?? {}) as Record<string, any>;
   const errs = (result.userErrors ?? []) as { message?: string }[];

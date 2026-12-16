@@ -197,6 +197,37 @@ export function describeSkips(breakdown: SkipBreakdown): string {
  * and because one real photo on one unit of a model is a picture for the
  * whole product. A group with any photo at all is not missing an image.
  */
+export const PRESS_IMAGE_CREDIT = 'Product image: manufacturer press image';
+
+/**
+ * HOW MANY PRODUCTS ARE SHOWING A WIKIMEDIA PHOTO THE LIBRARY COULD BETTER.
+ *
+ * Not "missing an image" — these have one, and that is why the other count
+ * does not see them. It is an amateur photograph found by keyword search,
+ * often the wrong angle and sometimes the wrong finish, where the
+ * manufacturer's own render of that exact phone in that exact colour is now
+ * available. Replacing it is a separate, opt-in press of the button, because
+ * it is the only thing in this feature that touches a unit that already has
+ * a picture.
+ *
+ * A real photo is never counted. The shop took it; it is the best picture
+ * there is and nothing replaces it.
+ */
+export const productsWithWeakPhoto = (inventory: InventoryItem[]): number => {
+  const weak = new Set<string>();
+  for (const item of inventory) {
+    if (shopifySkipReason(item) !== null) continue;
+    const id = brandModelOf(item);
+    if (!id) continue;
+    const photos = item.photos ?? [];
+    if (!photos.length) continue;                          // the other count
+    if (photos.some(p => p.kind === 'real')) continue;     // nothing beats it
+    if (photos.some(p => p.credit === PRESS_IMAGE_CREDIT)) continue;  // done
+    weak.add(`${id.brand}|${id.model}`.toLowerCase());
+  }
+  return weak.size;
+};
+
 export const productsWithoutImage = (inventory: InventoryItem[]): number => {
   const groups = new Map<string, boolean>();
   for (const item of inventory) {

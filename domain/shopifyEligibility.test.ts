@@ -2,8 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { InventoryItem } from '../types';
 import {
   SKIP_FIX, SKIP_LABEL, SKIP_ORDER, SkipReason,
-  describeSkips, isShopifyListable, productsWithoutImage, shopifySkipBreakdown,
-  shopifySkipReason,
+  PRESS_IMAGE_CREDIT, describeSkips, isShopifyListable, productsWithWeakPhoto,
+  productsWithoutImage, shopifySkipBreakdown, shopifySkipReason,
 } from './shopifyEligibility';
 import fixtures from './deviceName.fixtures.json';
 
@@ -263,5 +263,66 @@ describe('products with no picture', () => {
 
   it('an empty shelf is not a problem to report', () => {
     expect(productsWithoutImage([])).toBe(0);
+  });
+});
+
+describe('products showing a weak Wikimedia photo', () => {
+  const dev = (p: Record<string, unknown>) => ({
+    kind: 'device', item: 'iPhone 13', storage: '128GB', color: 'Blue',
+    condition: 'Good', targetSalePrice: 650, deviceStatus: 'ready', ...p,
+  } as unknown as InventoryItem);
+
+  const commons = [{ kind: 'stock', url: 'u', credit: 'Someone / Wikimedia Commons / CC BY 4.0' }];
+  const press = [{ kind: 'stock', url: 'u', credit: PRESS_IMAGE_CREDIT }];
+
+  it('COUNTS A KEYWORD-SEARCH PHOTO THE LIBRARY COULD BETTER', () => {
+    expect(productsWithWeakPhoto([dev({ id: 'a', photos: commons })])).toBe(1);
+  });
+
+  it('A REAL PHOTO IS NEVER REPLACED, so it is never counted', () => {
+    expect(productsWithWeakPhoto([
+      dev({ id: 'a', photos: [{ kind: 'real', url: 'u' }] }),
+    ])).toBe(0);
+  });
+
+  it('nor is one that already has its press render', () => {
+    expect(productsWithWeakPhoto([dev({ id: 'a', photos: press })])).toBe(0);
+  });
+
+  it('A UNIT WITH NO PHOTO IS THE OTHER COUNT, not this one', () => {
+    // The two numbers must not double-count the same product: one is
+    // "nothing to show", the other is "showing the wrong thing".
+    const shelf = [dev({ id: 'a' })];
+    expect(productsWithWeakPhoto(shelf)).toBe(0);
+    expect(productsWithoutImage(shelf)).toBe(1);
+  });
+
+  it('counts products, not units', () => {
+    expect(productsWithWeakPhoto([
+      dev({ id: 'a', photos: commons }),
+      dev({ id: 'b', photos: commons }),
+      dev({ id: 'c', item: 'iPhone 15 Pro', photos: commons }),
+    ])).toBe(2);
+  });
+
+  it('DOES NOT COUNT WHAT IS NOT GOING UP ANYWAY', () => {
+    expect(productsWithWeakPhoto([
+      dev({ id: 'a', deviceStatus: 'pending_repair', photos: commons }),
+      dev({ id: 'b', soldDate: '2026-01-01', photos: commons }),
+      dev({ id: 'c', condition: '', photos: commons }),
+    ])).toBe(0);
+  });
+
+  it('a real photo on one unit still clears only its own unit', () => {
+    // Replacement is per unit — a real photo on unit a does not stop unit b's
+    // Wikimedia photo being swapped — so the product is still counted.
+    expect(productsWithWeakPhoto([
+      dev({ id: 'a', photos: [{ kind: 'real', url: 'u' }] }),
+      dev({ id: 'b', photos: commons }),
+    ])).toBe(1);
+  });
+
+  it('an empty shelf is not a problem to report', () => {
+    expect(productsWithWeakPhoto([])).toBe(0);
   });
 });

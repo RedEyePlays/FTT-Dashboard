@@ -222,11 +222,14 @@ export async function findStockPhoto(
   // beats anything a Commons keyword search can do, and it is the thing the
   // owner asked for; Commons is now what happens when the library has never
   // heard of the phone.
-  const fromLibrary = await findLibraryPhoto(workspaceId, brand, model, colour, options);
+  const library = options.library ?? findLibraryPhoto;
+  const commons = options.commons ?? findStockPhotoFor;
+
+  const fromLibrary = await library(workspaceId, brand, model, colour, options);
   if (fromLibrary) return fromLibrary;
 
   for (const query of photoQueries(brand, model, colour)) {
-    const photo = await findStockPhotoFor(workspaceId, brand, query);
+    const photo = await commons(workspaceId, brand, query);
     if (photo) return photo;
   }
   return null;
@@ -239,6 +242,18 @@ export interface StockPhotoOptions {
    * shelf, where there is no right-colour picture beside it to contradict it.
    */
   allowOtherColour?: boolean;
+  /**
+   * The two places a picture can come from, injected in tests.
+   *
+   * Here so that the ORDER can be tested without a Firestore, a Cloud Storage
+   * bucket and a live jsDelivr: "the library is asked first, and Commons is
+   * not asked at all when it answers" is the whole point of this function and
+   * was previously only assertable by reading it.
+   */
+  library?: (
+    ws: string, brand: string, model: string, colour?: string, options?: StockPhotoOptions,
+  ) => Promise<FoundPhoto | null>;
+  commons?: (ws: string, brand: string, model: string) => Promise<FoundPhoto | null>;
 }
 
 /**
@@ -429,14 +444,11 @@ async function attach(
     if (!snap.exists) return;
     const photos = (snap.data()?.photos as Record<string, unknown>[]) || [];
 
-    // REPLACING A WEAK STOCK PHOTO. Only ever a stock one, only ever when
-    // asked, and only with something better: a Commons keyword hit swapped
-    // for the manufacturer's own render of the same phone. A real photo is
-    // not a candidate at any point — the check below is inside the same
-    // transaction as the read, so a photo taken a second ago still wins.
+    // REPLACING A WEAK STOCK PHOTO. Only ever when asked, and only ever a
+    // picture `mayReplace` allows — inside the same transaction as the read,
+    // so a real photo taken a second ago still wins.
     if (options.replaceStock && photos.length > 0) {
-      if (photos.some(p => String(p.kind ?? "") === "real")) return;
-      if (photos.some(p => isPressPhoto(p))) return;    // already the good one
+      if (!mayReplace(photos)) return;
       tx.update(ref, { photos: [newStockPhoto(photo)] });
       return;
     }
@@ -445,6 +457,23 @@ async function attach(
     if (photos.length > 0) return;
     tx.update(ref, { photos: [newStockPhoto(photo)] });
   });
+}
+
+/**
+ * May these photos be replaced by a press render?
+ *
+ * THE ONE RULE THAT PROTECTS A PHOTOGRAPH SOMEBODY TOOK. The replace mode is
+ * the only path in this module that writes over a picture that already
+ * exists, so what it refuses is the whole safety property: a real photo,
+ * ever, and a press render that is already the good one.
+ *
+ * Exported for its tests — the transaction around it needs firebase-admin,
+ * and this is not a rule to leave untested on that account.
+ */
+export function mayReplace(photos: Record<string, unknown>[]): boolean {
+  if (photos.some(p => String(p.kind ?? "") === "real")) return false;
+  if (photos.some(p => isPressPhoto(p))) return false;
+  return true;
 }
 
 /** The stored shape of a stock photo. One place, so a replace matches an add. */

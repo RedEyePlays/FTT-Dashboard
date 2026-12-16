@@ -152,17 +152,55 @@ test("ANDROID COLOURS ARE NOT REDUCED, so the shop's own word is tried first", (
     "android/Samsung Galaxy S23 Lavender.jpg");
 });
 
-test("a model code between the model and the colour is noise", () => {
+test("the plain file is preferred over the same colour behind a model code", () => {
+  // The repo has "Samsung Galaxy S24 Ultra Titanium Blue" AND a dozen
+  // regional ones (SC-52E, SCG26, SM-S9280 …). The brief expected SC-52E,
+  // from a partial view of the file list; the plain file is the right answer
+  // and rule 1 reaches it without needing the padding rules at all.
   const hit = match("Samsung", "Galaxy S24 Ultra", "Titanium Blue");
-  assert.equal(hit?.path, "android/Samsung Galaxy S24 Ultra SC-52E Titanium Blue.jpg");
+  assert.equal(hit?.path, "android/Samsung Galaxy S24 Ultra Titanium Blue.jpg");
   assert.equal(hit?.colour, "titanium blue");
   assert.equal(hit?.colourFallback, false);
 });
 
-test("so is a pile of marketing copy", () => {
-  const hit = match("Samsung", "Galaxy S21 Ultra", "Phantom Black");
-  assert.equal(hit?.path,
-    "android/SAMSUNG Galaxy S21 Ultra  US Version  Pro-Grade Camera 8K Video 108MP High Res Phantom Black.jpg");
+test("A MODEL CODE BETWEEN THE MODEL AND THE COLOUR IS NOISE", () => {
+  // Where there is no plain file, the regional one is used: the S22's
+  // Graphite exists only as "Samsung Galaxy S22 SC-51C Graphite".
+  const hit = match("Samsung", "Galaxy S22", "Graphite");
+  assert.equal(hit?.path, "android/Samsung Galaxy S22 SC-51C Graphite.jpg");
+  assert.equal(hit?.colourFallback, false);
+});
+
+test("so is a pile of marketing copy, but the plain file still wins", () => {
+  // The repo has BOTH "Samsung Galaxy S21 Ultra Phantom Black" and
+  // "SAMSUNG Galaxy S21 Ultra  US Version  Pro-Grade Camera 8K Video 108MP
+  // High Res Phantom Black". The plain one is the product shot.
+  assert.equal(match("Samsung", "Galaxy S21 Ultra", "Phantom Black")?.path,
+    "android/Samsung Galaxy S21 Ultra Phantom Black.jpg");
+});
+
+test("THE LEAST-PADDED FILE WINS, WHICH IS WHAT KEEPS AN EDITION OUT", () => {
+  // A unit typed in as plain "Black" on a Galaxy S22: there is no exact
+  // "Galaxy S22 Black", so every candidate ends in "black" with a different
+  // amount of padding in front. By name alone "Samsung Galaxy S22 Enterprise
+  // Edition Phantom Black" sorts first — e before p — and the listing for an
+  // ordinary S22 would have shown the Enterprise Edition.
+  assert.equal(match("Samsung", "Galaxy S22", "Black")?.path,
+    "android/Samsung Galaxy S22 Phantom Black.jpg");
+  // Same shape, regional model numbers instead of an edition name.
+  assert.equal(match("Samsung", "Galaxy S24 Ultra", "Black")?.path,
+    "android/Samsung Galaxy S24 Ultra Titanium Black.jpg");
+});
+
+test("A COLLECTOR'S EDITION IS NOT THE PRODUCT SHOT", () => {
+  // "Samsung Galaxy S22 Enterprise Edition Phantom Black" and "Samsung
+  // Galaxy S22 Ultra BMW M Edition" are real phones, but an edition name is
+  // always extra words beside the plain file for the same model — so the
+  // exact match, and failing that the least-padded one, is the plain file.
+  assert.equal(match("Samsung", "Galaxy S22", "Phantom Black")?.path,
+    "android/Samsung Galaxy S22 Phantom Black.jpg");
+  assert.equal(match("Samsung", "Galaxy S22 Ultra", "Phantom Black")?.path,
+    "android/Samsung Galaxy S22 Ultra Phantom Black.jpg");
 });
 
 test("double spaces in a filename do not stop a match", () => {
@@ -177,20 +215,7 @@ test("brand casing in the filename does not matter (SAMSUNG vs Samsung)", () => 
 
 // --- Choosing between several files ------------------------------------------
 
-test("A PLAIN FILE BEATS A COLLECTOR'S EDITION", () => {
-  // "Samsung Galaxy S23 Ultra BMW M Edition" is a real S23 Ultra, but when a
-  // plain file for the model exists the plain one is the product shot.
-  assert.equal(match("Samsung", "Galaxy S23 Ultra", "Cream")?.path,
-    "android/Samsung Galaxy S23 Ultra Cream.jpg");
-  assert.equal(match("Samsung", "Galaxy S23 Ultra", undefined, true)?.path,
-    "android/Samsung Galaxy S23 Ultra Cream.jpg");
-});
 
-test("the least noisy file wins", () => {
-  // Both "Galaxy S23 Plus Cream" and "Galaxy S23 Plus SM-S9160 Cream" exist.
-  assert.equal(match("Samsung", "Galaxy S23 Plus", "Cream")?.path,
-    "android/Samsung Galaxy S23 Plus Cream.jpg");
-});
 
 test("the same shelf always picks the same picture", () => {
   const once = match("Samsung", "Galaxy S24 Ultra", "Titanium Green")?.path;
@@ -234,6 +259,50 @@ test("BUT A COLOURLESS FILE IS NOT A WRONG COLOUR WHEN IT IS ALL THE REPO HAS", 
   assert.equal(match("Google", "Pixel 8 Pro", "Obsidian")?.path,
     "android/Google Pixel 8 Pro.jpg");
   assert.equal(match("Samsung", "Galaxy S23", "Awesome Iceberg"), null);
+});
+
+test("A BARE \"GALAXY\" IS NOT AN S22", () => {
+  // `inferBrandModel("Samsung Galaxy")` gives the model "Galaxy", and "s22"
+  // is not a variant word — so this matched "Samsung Galaxy S22 Phantom
+  // Black" and would have shown an S22 on the listing of whatever it was.
+  for (const colour of ["Phantom Black", "Cream", "Silver", "Graphite", undefined]) {
+    assert.equal(match("Samsung", "Galaxy", colour), null, String(colour));
+    assert.equal(match("Samsung", "Galaxy", colour, true), null, String(colour));
+  }
+});
+
+test("nor is a bare line name another generation of it", () => {
+  assert.equal(match("Apple", "iPhone", "Blue"), null);
+  assert.equal(match("Samsung", "Galaxy Note", "Black"), null);
+  assert.equal(match("Google", "Pixel", "Obsidian"), null);
+});
+
+test("BUT A REGIONAL MODEL NUMBER IS STILL NOISE", () => {
+  // The guard must not be so wide that it throws away the model codes rule 2
+  // exists for: "SM-S9280", "SCG26", "G990A" are longer, hyphenated or carry
+  // a trailing letter, and none of them names a line.
+  assert.ok(match("Samsung", "Galaxy S21 FE", "Graphite"));
+  assert.equal(match("Samsung", "Galaxy S22", "Graphite")?.path,
+    "android/Samsung Galaxy S22 SC-51C Graphite.jpg");
+});
+
+test("the line guard's boundary, file by file", () => {
+  // A hand-made index, because the question is exactly where the guard's
+  // edge falls and the real list does not isolate it: every one of these
+  // codes also exists alongside a plain file that would mask the answer.
+  const only = (name: string): LibraryIndex =>
+    ({ ios: [], android: [name], ref: PHONE_IMAGES_REF, fetchedAt: 0 });
+  const ask = (name: string, model: string) =>
+    matchLibraryImage(only(name), "Samsung", model, "Cream");
+
+  // Regional model numbers are noise, whatever shape they come in.
+  for (const code of ["SCG26", "G990A", "SM-S9280", "SC-52E", "S916"]) {
+    assert.ok(ask(`Samsung Galaxy S24 ${code} Cream`, "Galaxy S24"), code);
+  }
+  // A line name is a different phone, however short.
+  for (const line of ["S24", "A54", "Z4", "20", "5"]) {
+    assert.equal(ask(`Samsung Galaxy ${line} Cream`, "Galaxy"), null, line);
+  }
 });
 
 test("a blank model matches nothing, whatever the brand", () => {

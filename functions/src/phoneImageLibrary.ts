@@ -267,18 +267,6 @@ export const VARIANT_WORDS = [
   "fold", "flip", "active", "prime", "se", "5g", "4g", "e", "m", "xl", "air",
 ];
 
-/**
- * Words that mean a collector's edition, which is a different-looking phone.
- *
- * Not fatal on their own: "Samsung Galaxy S23 Ultra BMW M Edition" is a real
- * Galaxy S23 Ultra and its picture is better than nothing. But when a plain
- * file for the same model exists, the plain one is the product shot.
- */
-export const SPECIAL_EDITION_WORDS = [
-  "bmw", "porsche", "ferrari", "lamborghini", "enterprise", "olympic",
-  "gundam", "edition", "version", "limited", "collector",
-];
-
 export interface LibraryMatch {
   /** The path under the repo root, e.g. "ios/iPhone 13 Pro Blue.jpg". */
   path: string;
@@ -308,6 +296,24 @@ export interface MatchOptions {
 const words = (s: string): string[] => norm(s).split(" ").filter(Boolean);
 
 /**
+ * A token that NAMES A LINE rather than describing one: "s22", "a54", "z4",
+ * or the bare number in "Note 20".
+ *
+ * Found by mutation testing, not by reading the code: a unit whose model is
+ * just "Galaxy" — which `inferBrandModel("Samsung Galaxy")` produces — matched
+ * "Samsung Galaxy S22 Phantom Black" and would have put an S22 on the
+ * listing. "s22" is not in VARIANT_WORDS and never could be; there is one of
+ * these per phone Samsung has ever made.
+ *
+ * Deliberately narrower than "looks like a code": one optional letter and at
+ * most TWO digits. Samsung's lines are S22, A54, Z4, Note 20 — never three
+ * digits — while its regional codes are "s916", "g990a", "scg26", "sm-s9280".
+ * Three was the first guess and it swallowed "Samsung Galaxy S23 Plus S916",
+ * which is a code, not a phone.
+ */
+const MODEL_LINE = /^[a-z]?\d{1,2}$/;
+
+/**
  * Does `name` begin with exactly these model words — and not with a LONGER
  * model that merely starts the same way?
  *
@@ -323,10 +329,6 @@ function afterModel(name: string, modelWords: string[]): string[] | null {
   }
   return got.slice(modelWords.length);
 }
-
-/** Is this file a special edition of something? */
-const isSpecialEdition = (name: string): boolean =>
-  words(name).some(w => SPECIAL_EDITION_WORDS.includes(w));
 
 /**
  * The best file for one phone, or null.
@@ -373,13 +375,22 @@ export function matchLibraryImage(
     ? (base ? [norm(base)] : [])
     : [...new Set([asked, base ? norm(base) : ""].filter(Boolean))];
 
-  interface Scored { name: string; rest: string[]; noise: number; special: boolean }
+  /**
+   * THE LEAST-PADDED FILE WINS, then the name for determinism.
+   *
+   * This is also what keeps a collector's edition out: "Samsung Galaxy S22
+   * Enterprise Edition Phantom Black" and "Samsung Galaxy S22 Ultra BMW M
+   * Edition" are real phones whose pictures beat nothing, but an edition name
+   * is always EXTRA WORDS next to the plain file for the same model, so
+   * counting the words already prefers the plain one. A second rule listing
+   * "bmw", "enterprise", "porsche" was here and was removed: with this repo's
+   * naming it could not change a single answer, and a rule that cannot be
+   * tested is a rule nobody can rely on.
+   */
+  interface Scored { name: string; rest: string[]; noise: number }
   const pick = (cands: Scored[]): Scored | null => {
     if (!cands.length) return null;
-    return [...cands].sort((x, y) =>
-      Number(x.special) - Number(y.special)
-      || x.noise - y.noise
-      || x.name.localeCompare(y.name))[0];
+    return [...cands].sort((x, y) => x.noise - y.noise || x.name.localeCompare(y.name))[0];
   };
 
   // Every file that is THIS model and no other, with what follows the model.
@@ -387,8 +398,10 @@ export function matchLibraryImage(
   for (const name of names) {
     const rest = afterModel(name, modelWords);
     if (rest === null) continue;
-    if (rest.length && VARIANT_WORDS.includes(rest[0])) continue;   // a different phone
-    mine.push({ name, rest, noise: rest.length, special: isSpecialEdition(name) });
+    // A DIFFERENT PHONE. Either a named variant ("FE", "Plus") or a line the
+    // query did not name at all ("Galaxy" against "Galaxy S22").
+    if (rest.length && (VARIANT_WORDS.includes(rest[0]) || MODEL_LINE.test(rest[0]))) continue;
+    mine.push({ name, rest, noise: rest.length });
   }
   if (!mine.length) return null;
 

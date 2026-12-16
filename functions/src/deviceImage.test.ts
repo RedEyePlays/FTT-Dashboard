@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  PRESS_IMAGE_CREDIT, libraryCacheKey, photoIdentity, photoQueries, photoSearchChanged,
-  planPhotoBackfill,
+  FoundPhoto, PRESS_IMAGE_CREDIT, findStockPhoto, libraryCacheKey, mayReplace, photoIdentity,
+  photoQueries, photoSearchChanged, planPhotoBackfill,
 } from "./deviceImage";
 
 // THE BUG THESE TESTS EXIST FOR: the automatic photo fetch read the stored
@@ -252,4 +252,80 @@ test("the biggest group comes first — the most listings fixed per lookup", () 
     phone({ id: "D", item: "iPhone 15 Pro" }),
   ]);
   assert.deepEqual(plan.map(g => g.itemIds.length), [3, 1]);
+});
+
+// --- Where a picture comes from, and in what order ---------------------------
+
+const press = (url: string): FoundPhoto => ({
+  url, thumbUrl: url, credit: PRESS_IMAGE_CREDIT,
+  sourceUrl: "https://cdn.jsdelivr.net/x.jpg", sourceTitle: "android/x.jpg",
+});
+const commonsPhoto = (url: string): FoundPhoto => ({
+  url, thumbUrl: url, credit: "Someone / Wikimedia Commons / CC BY 4.0",
+  sourceUrl: "https://commons.wikimedia.org/x", sourceTitle: "File:X.jpg",
+});
+
+test("THE LIBRARY IS ASKED FIRST, AND COMMONS NOT AT ALL WHEN IT ANSWERS", async () => {
+  const asked: string[] = [];
+  const photo = await findStockPhoto("ws1", "Apple", "iPhone 15 Pro", "Blue", {
+    library: async () => { asked.push("library"); return press("https://ftt/press.jpg"); },
+    commons: async () => { asked.push("commons"); return commonsPhoto("https://ftt/commons.jpg"); },
+  });
+  assert.equal(photo?.url, "https://ftt/press.jpg");
+  assert.deepEqual(asked, ["library"]);
+});
+
+test("and Commons is what happens when the library has never heard of it", async () => {
+  const asked: string[] = [];
+  const photo = await findStockPhoto("ws1", "Nokia", "3310", "Blue", {
+    library: async () => { asked.push("library"); return null; },
+    commons: async () => { asked.push("commons"); return commonsPhoto("https://ftt/commons.jpg"); },
+  });
+  assert.equal(photo?.url, "https://ftt/commons.jpg");
+  assert.deepEqual(asked, ["library", "commons"]);
+});
+
+test("the colour and the gate both reach the library", async () => {
+  let seen: unknown[] = [];
+  await findStockPhoto("ws1", "Samsung", "Galaxy S23", "Cream", {
+    allowOtherColour: true,
+    library: async (_ws, _b, _m, colour, options) => {
+      seen = [colour, options?.allowOtherColour];
+      return null;
+    },
+    commons: async () => null,
+  });
+  assert.deepEqual(seen, ["Cream", true]);
+});
+
+test("neither source answering is null, not a throw", async () => {
+  const photo = await findStockPhoto("ws1", "Apple", "iPhone 15 Pro", "Blue", {
+    library: async () => null,
+    commons: async () => null,
+  });
+  assert.equal(photo, null);
+});
+
+// --- What a replace may overwrite --------------------------------------------
+
+test("A REAL PHOTO IS NEVER REPLACED", () => {
+  // The only path in this module that writes over a picture that already
+  // exists. What it refuses IS the safety property.
+  assert.equal(mayReplace([{ kind: "real", url: "u" }]), false);
+  assert.equal(mayReplace([
+    { kind: "stock", url: "u", credit: "Someone / Wikimedia Commons" },
+    { kind: "real", url: "v" },
+  ]), false);
+});
+
+test("nor is a press render that is already the good one", () => {
+  assert.equal(mayReplace([{ kind: "stock", url: "u", credit: PRESS_IMAGE_CREDIT }]), false);
+});
+
+test("a Wikimedia photo may be replaced — that is the whole point", () => {
+  assert.equal(mayReplace([
+    { kind: "stock", url: "u", credit: "Someone / Wikimedia Commons / CC BY 4.0" },
+  ]), true);
+  // And one with no credit recorded at all, which some older rows have.
+  assert.equal(mayReplace([{ kind: "stock", url: "u" }]), true);
 });

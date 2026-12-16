@@ -86,15 +86,25 @@ export interface BackfillPhotosResult {
   found: number;
   /** Units the photo was attached to. */
   attached: number;
+  /** Units whose weak Wikimedia photo was swapped for a press render. */
+  replaced: number;
   /** Products re-pushed to Shopify so the image actually appears. */
   resynced: number;
   failed: number;
 }
 
-const callBackfill = httpsCallable<{ limit?: number }, BackfillPhotosResult>(functions, 'backfillStockPhotos');
+const callBackfill = httpsCallable<{ limit?: number; replaceStock?: boolean }, BackfillPhotosResult>(
+  functions, 'backfillStockPhotos',
+);
 
-export const backfillStockPhotos = async (limit?: number): Promise<BackfillPhotosResult> => {
+export const backfillStockPhotos = async (
+  limit?: number,
+  replaceStock?: boolean,
+): Promise<BackfillPhotosResult> => {
   assertOnline();
-  const res = await callBackfill(limit ? { limit } : {});
+  const res = await callBackfill({
+    ...(limit ? { limit } : {}),
+    ...(replaceStock ? { replaceStock: true } : {}),
+  });
   return res.data;
 };

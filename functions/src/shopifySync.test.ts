@@ -960,3 +960,178 @@ test("A FAILED ATTEMPT AND ITS RETRY CARRY THE SAME KEY", async () => {
   assert.equal(keys.length, 2);
   assert.equal(keys[0], keys[1], "the retry of a failed write must reuse its key");
 });
+
+/* ===================================================================== *
+ * A HANDLE NEVER MOVES
+ * ===================================================================== */
+
+/** A Shopify where exactly these handles already hold a product. */
+function shopifyWithHandles(handles: string[], opts: { media?: boolean } = {}) {
+  const calls: Call[] = [];
+  const graphql = async (query: string, variables: Record<string, unknown>) => {
+    const op = /mutation (\w+)|query (\w+)/.exec(query);
+    const name = op?.[1] || op?.[2] || "unknown";
+    calls.push({ op: name, query, variables });
+    if (name === "ProductByHandle") {
+      const asked = String((variables as { handle?: string }).handle ?? "");
+      if (!handles.includes(asked)) return { data: { productByIdentifier: null } };
+      return {
+        data: {
+          productByIdentifier: {
+            id: "gid://shopify/Product/1",
+            status: "ACTIVE",
+            variants: { nodes: [] },
+            media: { nodes: opts.media ? [{ id: "gid://shopify/MediaImage/1" }] : [] },
+          },
+        },
+      };
+    }
+    if (name === "UpsertProduct") {
+      const input = variables.input as { variants: { sku: string }[] };
+      return {
+        data: {
+          productSet: {
+            product: {
+              id: "gid://shopify/Product/1",
+              variants: {
+                nodes: input.variants.map((v, i) => ({
+                  id: `gid://shopify/ProductVariant/${i + 1}`,
+                  sku: v.sku,
+                  inventoryItem: { id: `gid://shopify/InventoryItem/${i + 1}` },
+                })),
+              },
+            },
+            userErrors: [],
+          },
+        },
+      };
+    }
+    return { data: { inventorySetQuantities: { inventoryAdjustmentGroup: { id: "g" }, userErrors: [] } } };
+  };
+  return { graphql, calls, upserts: () => calls.filter(c => c.op === "UpsertProduct") };
+}
+
+const plus = (over: Record<string, unknown> = {}) => phone({
+  brand: "", model: "", item: "iPhone 14+", ...over,
+});
+
+test("A RENAMED MODEL KEEPS WRITING TO THE HANDLE ALREADY ON THE STORE", async () => {
+  // "iPhone 14+" now reads "iPhone 14 Plus", so the handle it derives is
+  // `ftt-apple-iphone-14-plus` — but the live draft is at the old
+  // `ftt-apple-iphone-14`. Writing to the new one would create a SECOND
+  // product and leave the first advertising a phone that is sold.
+  db.seed("user_data/ws1/inventory/a", plus());
+  const shop = shopifyWithHandles(["ftt-apple-iphone-14"]);
+  await syncProductKey("ws1", "apple|iphone 14 plus", shop.graphql, LOCATION, { db: store() });
+
+  const input = shop.upserts()[0].variables.input as { handle: string };
+  assert.equal(input.handle, "ftt-apple-iphone-14");
+  assert.deepEqual(shop.upserts()[0].variables.identifier, { handle: "ftt-apple-iphone-14" });
+  assert.equal(shop.upserts().length, 1);        // one product, not two
+});
+
+test("a Samsung that gained its Galaxy keeps its old handle too", async () => {
+  db.seed("user_data/ws1/inventory/a", phone({
+    brand: "", model: "", item: "Samsung S24 Ultra", color: "Titanium Blue",
+  }));
+  const shop = shopifyWithHandles(["ftt-samsung-s24-ultra"]);
+  await syncProductKey("ws1", "samsung|galaxy s24 ultra", shop.graphql, LOCATION, { db: store() });
+  assert.equal((shop.upserts()[0].variables.input as { handle: string }).handle,
+    "ftt-samsung-s24-ultra");
+});
+
+test("with nothing at either handle, the new one is used", async () => {
+  db.seed("user_data/ws1/inventory/a", plus());
+  const shop = shopifyWithHandles([]);
+  await syncProductKey("ws1", "apple|iphone 14 plus", shop.graphql, LOCATION, { db: store() });
+  assert.equal((shop.upserts()[0].variables.input as { handle: string }).handle,
+    "ftt-apple-iphone-14-plus");
+});
+
+test("AND A PRODUCT AT THE CURRENT HANDLE IS NOT SEARCHED FOR ELSEWHERE", async () => {
+  db.seed("user_data/ws1/inventory/a", plus());
+  const shop = shopifyWithHandles(["ftt-apple-iphone-14-plus", "ftt-apple-iphone-14"]);
+  await syncProductKey("ws1", "apple|iphone 14 plus", shop.graphql, LOCATION, { db: store() });
+  const reads = shop.calls.filter(c => c.op === "ProductByHandle");
+  assert.equal(reads.length, 1);
+  assert.equal((shop.upserts()[0].variables.input as { handle: string }).handle,
+    "ftt-apple-iphone-14-plus");
+});
+
+/* ===================================================================== *
+ * PICTURES
+ * ===================================================================== */
+
+const withPhoto = (colour: string, url: string, over: Record<string, unknown> = {}) => phone({
+  color: colour,
+  photos: [{ kind: "stock", url, credit: "Product image: manufacturer press image" }],
+  ...over,
+});
+
+test("EACH COLOUR'S VARIANT CARRIES ITS OWN FILE", async () => {
+  db.seed("user_data/ws1/inventory/a", withPhoto("Blue", "https://ftt/blue.jpg"));
+  db.seed("user_data/ws1/inventory/b", withPhoto("Gold", "https://ftt/gold.jpg"));
+  const shop = shopifyWithHandles([]);
+  await syncProductKey("ws1", KEY, shop.graphql, LOCATION, { db: store() });
+
+  const input = shop.upserts()[0].variables.input as {
+    variants: { optionValues: { optionName: string; name: string }[]; file?: { originalSource: string } }[];
+    files?: { originalSource: string }[];
+  };
+  const byColour = new Map(input.variants.map(v =>
+    [v.optionValues.find(o => o.optionName === "Color")!.name, v.file?.originalSource]));
+  assert.equal(byColour.get("Blue"), "https://ftt/blue.jpg");
+  assert.equal(byColour.get("Gold"), "https://ftt/gold.jpg");
+
+  // Both are also among the product's own media, which Shopify requires for
+  // a variant to be allowed to point at one.
+  const sources = (input.files ?? []).map(f => f.originalSource).sort();
+  assert.deepEqual(sources, ["https://ftt/blue.jpg", "https://ftt/gold.jpg"]);
+});
+
+test("two colours sharing one render send one file, not two", async () => {
+  // The library had only a colourless file for this model.
+  db.seed("user_data/ws1/inventory/a", withPhoto("Blue", "https://ftt/one.jpg"));
+  db.seed("user_data/ws1/inventory/b", withPhoto("Gold", "https://ftt/one.jpg"));
+  const shop = shopifyWithHandles([]);
+  await syncProductKey("ws1", KEY, shop.graphql, LOCATION, { db: store() });
+  const input = shop.upserts()[0].variables.input as { files?: unknown[] };
+  assert.equal((input.files ?? []).length, 1);
+});
+
+test("A PRODUCT THAT HAS MEDIA IS NOT SENT PICTURES — the owner's win", async () => {
+  // `productSet` is declarative: a files list on every sync would overwrite a
+  // better photo somebody uploaded in Shopify.
+  db.seed("user_data/ws1/inventory/a", withPhoto("Blue", "https://ftt/blue.jpg"));
+  const shop = shopifyWithHandles(["ftt-apple-iphone-13"], { media: true });
+  await syncProductKey("ws1", KEY, shop.graphql, LOCATION, { db: store() });
+
+  const input = shop.upserts()[0].variables.input as {
+    files?: unknown[]; variants: { file?: unknown }[];
+  };
+  assert.equal(input.files, undefined);
+  for (const v of input.variants) assert.equal(v.file, undefined);
+});
+
+test("BUT A DRAFT WITH NO MEDIA AT ALL GETS ITS FIRST IMAGE", async () => {
+  // The nineteen live drafts. "On create only" would leave them blank for
+  // ever, which is the thing this change exists to fix.
+  db.seed("user_data/ws1/inventory/a", withPhoto("Blue", "https://ftt/blue.jpg"));
+  const shop = shopifyWithHandles(["ftt-apple-iphone-13"], { media: false });
+  await syncProductKey("ws1", KEY, shop.graphql, LOCATION, { db: store() });
+  const input = shop.upserts()[0].variables.input as { files?: { originalSource: string }[] };
+  assert.deepEqual((input.files ?? []).map(f => f.originalSource), ["https://ftt/blue.jpg"]);
+});
+
+test("the credit travels in the alt text, and a real photo carries none", async () => {
+  db.seed("user_data/ws1/inventory/a", withPhoto("Blue", "https://ftt/blue.jpg"));
+  db.seed("user_data/ws1/inventory/b", phone({
+    color: "Gold", photos: [{ kind: "real", url: "https://ftt/shelf.jpg" }],
+  }));
+  const shop = shopifyWithHandles([]);
+  await syncProductKey("ws1", KEY, shop.graphql, LOCATION, { db: store() });
+  const input = shop.upserts()[0].variables.input as { files: { originalSource: string; alt: string }[] };
+  const alt = new Map(input.files.map(f => [f.originalSource, f.alt]));
+  assert.match(alt.get("https://ftt/blue.jpg")!, /manufacturer press image/);
+  assert.equal(alt.get("https://ftt/shelf.jpg"), "Apple iPhone 13");
+});
