@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { photoIdentity, photoQueries, photoSearchChanged, planPhotoBackfill } from "./deviceImage";
+import {
+  PRESS_IMAGE_CREDIT, libraryCacheKey, photoIdentity, photoQueries, photoSearchChanged,
+  planPhotoBackfill,
+} from "./deviceImage";
 
 // THE BUG THESE TESTS EXIST FOR: the automatic photo fetch read the stored
 // `brand` and `model` fields, which on a shop's records are almost always
@@ -111,22 +114,120 @@ test("a product where ANY unit already has a photo is left alone", () => {
   assert.deepEqual(plan, []);
 });
 
-test("A UNIT WITH ITS OWN PHOTO IS NEVER IN THE LIST TO OVERWRITE", () => {
+test("A UNIT WITH ITS OWN PHOTO IS NEVER IN THE LIST TO FILL", () => {
+  // A's Commons stock photo makes it a REPLACE candidate, never something
+  // the fill path writes over: `itemIds` is only ever units with nothing.
   const plan = planPhotoBackfill([
     phone({ id: "A", item: "iPhone 15 Pro", photos: [{ kind: "stock", url: "u" }] }),
     phone({ id: "B", item: "iPhone 14" }),
     phone({ id: "C", item: "iPhone 14" }),
   ]);
-  assert.deepEqual(plan.map(g => g.itemIds), [["B", "C"]]);
+  const pro = plan.find(g => g.key === "apple|iphone 15 pro")!;
+  assert.deepEqual(pro.itemIds, []);
+  assert.deepEqual(pro.replaceIds, ["A"]);
+  assert.deepEqual(plan.find(g => g.key === "apple|iphone 14")!.itemIds, ["B", "C"]);
 });
 
-test("the group carries the commonest colour, for the colour-first query", () => {
+// --- Per colour --------------------------------------------------------------
+
+test("ONE GROUP PER COLOUR — the library is filed per colour", () => {
+  // The whole point of the feature. Grouped by product alone, as before, a
+  // Gold unit was handed whichever colour was looked up first.
   const plan = planPhotoBackfill([
     phone({ id: "A", color: "Blue" }),
     phone({ id: "B", color: "Blue" }),
+    phone({ id: "C", color: "Gold" }),
+  ]);
+  assert.equal(plan.length, 2);
+  assert.deepEqual(plan.map(g => [g.colour, g.itemIds]), [["Blue", ["A", "B"]], ["Gold", ["C"]]]);
+});
+
+test("mixed casing is one colour and one lookup", () => {
+  const plan = planPhotoBackfill([
+    phone({ id: "A", color: "BLACK" }),
+    phone({ id: "B", color: "black" }),
     phone({ id: "C", color: "Black" }),
   ]);
-  assert.equal(plan[0].colour, "Blue");
+  assert.equal(plan.length, 1);
+  assert.deepEqual(plan[0].itemIds, ["A", "B", "C"]);
+});
+
+test("A COVERED COLOUR DOES NOT BLOCK THE OTHERS", () => {
+  // The Blue units have their picture; the Gold ones still need one.
+  const plan = planPhotoBackfill([
+    phone({ id: "A", color: "Blue", photos: [{ kind: "real", url: "u" }] }),
+    phone({ id: "B", color: "Gold" }),
+  ]);
+  assert.deepEqual(plan.map(g => [g.colour, g.itemIds]), [["Gold", ["B"]]]);
+});
+
+test("a colour that already has its press render is done", () => {
+  const plan = planPhotoBackfill([
+    phone({ id: "A", color: "Blue", photos: [{ kind: "stock", url: "u", credit: PRESS_IMAGE_CREDIT }] }),
+  ]);
+  assert.deepEqual(plan, []);
+});
+
+test("THE WRONG-COLOUR GATE IS SET FROM THE SHELF, not guessed", () => {
+  const one = planPhotoBackfill([phone({ id: "A", color: "Blue" })]);
+  assert.equal(one[0].soleColour, true);
+
+  const two = planPhotoBackfill([
+    phone({ id: "A", color: "Blue" }),
+    phone({ id: "B", color: "Gold" }),
+  ]);
+  for (const g of two) assert.equal(g.soleColour, false, g.colour);
+});
+
+test("a unit already covered still counts towards the product's colours", () => {
+  // Blue is covered and not planned, but it is still ON THE SHELF, so the
+  // Gold group may not use a wrong-colour render: the two sit side by side.
+  const plan = planPhotoBackfill([
+    phone({ id: "A", color: "Blue", photos: [{ kind: "real", url: "u" }] }),
+    phone({ id: "B", color: "Gold" }),
+  ]);
+  assert.equal(plan[0].soleColour, false);
+});
+
+test("replace candidates are listed whether or not anyone asked", () => {
+  // The callable decides; the plan only reports. Keeping that split is what
+  // lets the same plan serve both presses of the button.
+  const plan = planPhotoBackfill([
+    phone({ id: "A", photos: [{ kind: "stock", url: "u", credit: "Someone / Wikimedia Commons" }] }),
+  ]);
+  assert.deepEqual(plan[0].replaceIds, ["A"]);
+  assert.deepEqual(plan[0].itemIds, []);
+});
+
+// --- The library cache key ---------------------------------------------------
+
+test("THE CACHE KEY CARRIES THE COLOUR", () => {
+  // Without it, the first colour looked up is served to every other.
+  assert.notEqual(
+    libraryCacheKey("Apple", "iPhone 15 Pro", "Blue"),
+    libraryCacheKey("Apple", "iPhone 15 Pro", "Gold"),
+  );
+});
+
+test("and whether a wrong colour was allowed, which changes the right answer", () => {
+  assert.notEqual(
+    libraryCacheKey("Apple", "iPhone 15 Pro", "Mauve", false),
+    libraryCacheKey("Apple", "iPhone 15 Pro", "Mauve", true),
+  );
+});
+
+test("the same question gives the same key, whatever the spacing or case", () => {
+  assert.equal(
+    libraryCacheKey("Apple", "iPhone 15 Pro", "Blue"),
+    libraryCacheKey("APPLE", "iphone  15   pro", "BLUE"),
+  );
+});
+
+test("the key is a legal Firestore document id, however long the model", () => {
+  const key = libraryCacheKey("Samsung", "Galaxy ".repeat(40), "Titanium Blue");
+  assert.ok(key.length <= 140, String(key.length));
+  assert.ok(!key.includes("/"));
+  assert.match(key, /^[a-z0-9-]+$/);
 });
 
 test("the key is the sync's own product key, so the right products get re-pushed", () => {

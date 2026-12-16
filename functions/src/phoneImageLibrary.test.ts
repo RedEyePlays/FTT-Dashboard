@@ -10,7 +10,9 @@ import * as path from "path";
 // Read, not imported: this project does not enable resolveJsonModule, and
 // deviceName.test.ts reads its fixture the same way.
 const fixtures = JSON.parse(
-  fs.readFileSync(path.join(__dirname, "phoneImages.fixtures.json"), "utf8"),
+  // ".." then "src": correct both from src/ under tsx and from lib/ after a
+  // build, which is how `npm test` runs these.
+  fs.readFileSync(path.join(__dirname, "..", "src", "phoneImages.fixtures.json"), "utf8"),
 ) as { ios: string[]; android: string[] };
 
 /**

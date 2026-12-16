@@ -8,6 +8,7 @@ import {
 import { brandModelOf } from "./deviceName";
 import { productKey } from "./shopifyPolicy";
 import { SHOPIFY_SECRETS, callShopify, shopifyLocationId, syncProductKey } from "./shopifySync";
+import { LibraryMatch, loadIndex, matchLibraryImage } from "./phoneImageLibrary";
 
 if (!admin.apps.length) admin.initializeApp();
 
@@ -215,12 +216,128 @@ export async function findStockPhoto(
   brand: string,
   model: string,
   colour?: string,
+  options: StockPhotoOptions = {},
 ): Promise<FoundPhoto | null> {
+  // THE LIBRARY FIRST. A press render of the exact model in the exact colour
+  // beats anything a Commons keyword search can do, and it is the thing the
+  // owner asked for; Commons is now what happens when the library has never
+  // heard of the phone.
+  const fromLibrary = await findLibraryPhoto(workspaceId, brand, model, colour, options);
+  if (fromLibrary) return fromLibrary;
+
   for (const query of photoQueries(brand, model, colour)) {
     const photo = await findStockPhotoFor(workspaceId, brand, query);
     if (photo) return photo;
   }
   return null;
+}
+
+export interface StockPhotoOptions {
+  /**
+   * May a render in another colour be used? See MatchOptions in
+   * phoneImageLibrary.ts: true only for a product with one colour on the
+   * shelf, where there is no right-colour picture beside it to contradict it.
+   */
+  allowOtherColour?: boolean;
+}
+
+/**
+ * The credit on a press render.
+ *
+ * NOT A LICENCE AND NOT A PERSON. Commons photos are CC-BY or CC-BY-SA and
+ * name their photographer, because that is what those licences require; these
+ * are the manufacturer's own press images, re-hosted, and the honest thing to
+ * say about them is what they are. The owner has taken the decision to use
+ * them; this line is what the page then says.
+ */
+export const PRESS_IMAGE_CREDIT = "Product image: manufacturer press image";
+
+/**
+ * A press render for one phone IN ONE COLOUR, stored in our own bucket.
+ *
+ * STORED, NOT HOT-LINKED, and that is the point of the round trip: a listing
+ * whose picture is a jsDelivr URL goes blank the day jsDelivr blocks the repo
+ * for traffic, the repo is renamed, or its owner deletes it. The URL on the
+ * unit is always ours.
+ *
+ * Keyed per colour, because the library IS per colour: a Blue unit and a Gold
+ * unit of the same model are two different pictures, and a cache key without
+ * the colour in it would serve whichever was looked up first to both.
+ */
+async function findLibraryPhoto(
+  workspaceId: string,
+  brand: string,
+  model: string,
+  colour?: string,
+  options: StockPhotoOptions = {},
+): Promise<FoundPhoto | null> {
+  const key = libraryCacheKey(brand, model, colour, options.allowOtherColour);
+  const hit = await cached(workspaceId, key);
+  if (hit?.photo) return hit.photo;
+  if (hit?.missedAt && Date.now() - hit.missedAt < MISS_TTL_MS) return null;
+
+  const index = await loadIndex();
+  if (!index) return null;                      // jsDelivr down: try Commons
+
+  let match: LibraryMatch | null = null;
+  try {
+    match = matchLibraryImage(index, brand, model, colour, {
+      allowOtherColour: options.allowOtherColour,
+    });
+  } catch {
+    return null;
+  }
+  if (!match) {
+    await admin.firestore().doc(`user_data/${workspaceId}/deviceImageCache/${key}`)
+      .set({ missedAt: Date.now(), at: Date.now() } as CacheEntry);
+    return null;
+  }
+
+  try {
+    // ONE STORED COPY PER CACHE KEY, so a model's colour is fetched once for
+    // the whole shelf however many units of it come through.
+    const base = `deviceImages/${workspaceId}/_stock/${key}`;
+    const url = await store(match.url, `${base}.jpg`);
+    const photo: FoundPhoto = {
+      url,
+      // The render is 612×760 and about 20-50 KB: small enough to BE its own
+      // thumbnail. Commons needs a separate resize because its originals are
+      // multi-megabyte camera files.
+      thumbUrl: url,
+      credit: PRESS_IMAGE_CREDIT,
+      sourceUrl: match.url,
+      sourceTitle: match.path,
+    };
+    await admin.firestore().doc(`user_data/${workspaceId}/deviceImageCache/${key}`)
+      .set({ photo, at: Date.now() } as CacheEntry);
+    return photo;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The cache key for a library lookup.
+ *
+ * The colour is in it because the picture is per colour, and
+ * `allowOtherColour` is in it because the SAME question asked with the gate
+ * open has a different right answer — a single-colour product may use a
+ * wrong-colour render and a multi-colour one may not, and caching one as the
+ * other would leak the wrong picture into the product that is not allowed it.
+ */
+export function libraryCacheKey(
+  brand: string,
+  model: string,
+  colour?: string,
+  allowOtherColour?: boolean,
+): string {
+  const parts = ["lib", brand, model, colour ?? "", allowOtherColour ? "any" : "exact"];
+  return parts
+    .join(" ")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 140);
 }
 
 async function findStockPhotoFor(
@@ -299,29 +416,50 @@ async function findStockPhotoFor(
 }
 
 /** Attach a found photo to a device, unless it already has one. */
-async function attach(ws: string, collection: string, itemId: string, photo: FoundPhoto): Promise<void> {
+async function attach(
+  ws: string,
+  collection: string,
+  itemId: string,
+  photo: FoundPhoto,
+  options: { replaceStock?: boolean } = {},
+): Promise<void> {
   const ref = admin.firestore().doc(`user_data/${ws}/${collection}/${itemId}`);
   await admin.firestore().runTransaction(async tx => {
     const snap = await tx.get(ref);
     if (!snap.exists) return;
-    const photos = (snap.data()?.photos as unknown[]) || [];
+    const photos = (snap.data()?.photos as Record<string, unknown>[]) || [];
+
+    // REPLACING A WEAK STOCK PHOTO. Only ever a stock one, only ever when
+    // asked, and only with something better: a Commons keyword hit swapped
+    // for the manufacturer's own render of the same phone. A real photo is
+    // not a candidate at any point — the check below is inside the same
+    // transaction as the read, so a photo taken a second ago still wins.
+    if (options.replaceStock && photos.length > 0) {
+      if (photos.some(p => String(p.kind ?? "") === "real")) return;
+      if (photos.some(p => isPressPhoto(p))) return;    // already the good one
+      tx.update(ref, { photos: [newStockPhoto(photo)] });
+      return;
+    }
     // Somebody may have taken a real photo while Commons was answering. Theirs
     // wins; this one is not added at all.
     if (photos.length > 0) return;
-    tx.update(ref, {
-      photos: [{
-        id: `stock-${Date.now().toString(36)}`,
-        url: photo.url,
-        thumbUrl: photo.thumbUrl,
-        kind: "stock",
-        credit: photo.credit,
-        sourceUrl: photo.sourceUrl,
-        sourceTitle: photo.sourceTitle,
-        addedBy: "auto",
-        addedAt: Date.now(),
-      }],
-    });
+    tx.update(ref, { photos: [newStockPhoto(photo)] });
   });
+}
+
+/** The stored shape of a stock photo. One place, so a replace matches an add. */
+export function newStockPhoto(photo: FoundPhoto): Record<string, unknown> {
+  return {
+    id: `stock-${Date.now().toString(36)}`,
+    url: photo.url,
+    thumbUrl: photo.thumbUrl,
+    kind: "stock",
+    credit: photo.credit,
+    sourceUrl: photo.sourceUrl,
+    sourceTitle: photo.sourceTitle,
+    addedBy: "auto",
+    addedAt: Date.now(),
+  };
 }
 
 /**
@@ -456,7 +594,7 @@ export const findDevicePhoto = onCall(
  */
 export const backfillStockPhotos = onCall(
   { region: "us-central1", timeoutSeconds: 540, secrets: SHOPIFY_SECRETS },
-  async (request: CallableRequest<{ limit?: unknown }>) => {
+  async (request: CallableRequest<{ limit?: unknown; replaceStock?: unknown }>) => {
     const uid = request.auth?.uid;
     if (!uid) throw new HttpsError("unauthenticated", "Sign in first.");
     const userSnap = await admin.firestore().doc(`users/${uid}`).get();
@@ -474,20 +612,34 @@ export const backfillStockPhotos = onCall(
     // A CEILING ON ONE PRESS. 150 Commons lookups inside one callable is
     // minutes of someone else's bandwidth; the button can be pressed again.
     const cap = Math.max(1, Math.min(200, Number(request.data?.limit ?? 60) || 60));
-    const groups = plan.slice(0, cap);
+
+    // SWAPPING A COMMONS PHOTO FOR A PRESS RENDER is opt-in, because it is
+    // the one mode that touches a unit that already has a picture. Without
+    // it the backfill only ever fills an empty one.
+    const replaceStock = request.data?.replaceStock === true;
+    const wanted = replaceStock ? plan : plan.filter(g => g.itemIds.length > 0);
+    const groups = wanted.slice(0, cap);
 
     let found = 0;
     let attached = 0;
     const failed: string[] = [];
     const filled: string[] = [];
 
+    let replaced = 0;
     for (const group of groups) {
       // The SAME throttle the trigger uses, so a backfill cannot stampede
-      // Commons past what one instance would already allow.
-      if (recentlyTried(`${ws}|${modelCacheKey(group.brand, group.model)}`)) continue;
+      // jsDelivr or Commons past what one instance would already allow. Keyed
+      // per colour now, because the lookups are.
+      if (recentlyTried(`${ws}|${libraryCacheKey(group.brand, group.model, group.colour)}`)) {
+        continue;
+      }
       let photo: FoundPhoto | null = null;
       try {
-        photo = await findStockPhoto(ws, group.brand, group.model, group.colour);
+        photo = await findStockPhoto(ws, group.brand, group.model, group.colour, {
+          // A render in another colour only where this is the product's one
+          // colour — see planPhotoBackfill.
+          allowOtherColour: group.soleColour,
+        });
       } catch {
         failed.push(group.key);
         continue;
@@ -498,6 +650,12 @@ export const backfillStockPhotos = onCall(
         await attach(ws, "inventory", itemId, photo);
         attached++;
       }
+      if (replaceStock) {
+        for (const itemId of group.replaceIds) {
+          await attach(ws, "inventory", itemId, photo, { replaceStock: true });
+          replaced++;
+        }
+      }
       filled.push(group.key);
     }
 
@@ -507,7 +665,7 @@ export const backfillStockPhotos = onCall(
     // about photos, and refusing to find them because the storefront is
     // disabled would be the wrong lever.
     let resynced = 0;
-    for (const key of filled) {
+    for (const key of [...new Set(filled)]) {
       try {
         const outcome = await syncProductKey(ws, key, callShopify, shopifyLocationId());
         if (outcome !== "skipped") resynced++;
@@ -518,10 +676,11 @@ export const backfillStockPhotos = onCall(
     }
 
     return {
-      products: plan.length,
+      products: wanted.length,
       considered: groups.length,
       found,
       attached,
+      replaced,
       resynced,
       failed: failed.length,
     };
@@ -537,58 +696,99 @@ export interface PhotoBackfillGroup {
   colour: string;
   /** Eligible units in this group with NO photo at all. */
   itemIds: string[];
+  /**
+   * Units whose only picture is a WEAK one — a Commons stock photo, which
+   * the library can now do better than. Filled whether or not the caller
+   * asked to replace; the caller decides whether to use it.
+   */
+  replaceIds: string[];
+  /**
+   * Is this the ONLY colour of this product on the shelf?
+   *
+   * Decides whether a render in another colour may stand in. With two
+   * colours listed, a wrong one sits next to a right one on the same product
+   * page and the mismatch is plain; with one, there is nothing to compare.
+   */
+  soleColour: boolean;
 }
+
+/** A photo this module put there from the press-image library. */
+const isPressPhoto = (p: Record<string, unknown>): boolean =>
+  String(p.kind ?? "") === "stock" && String(p.credit ?? "") === PRESS_IMAGE_CREDIT;
 
 /**
  * Which products need a picture, and which units would get it.
  *
- * Pure, and exported, because the grouping is the part worth pinning: one
- * lookup per product and never a unit that already has a photo.
+ * Pure, and exported, because the grouping is the part worth pinning.
  *
- * A GROUP IS SKIPPED ENTIRELY IF ANY UNIT IN IT HAS A PHOTO. That unit's
- * picture is already what `groupImage` sends to Shopify, so the product is
- * not missing an image and a lookup would buy nothing.
+ * ONE GROUP PER PRODUCT AND COLOUR, which is a change from the first version
+ * of this function and the reason the whole feature exists: the library is
+ * filed per colour, so a Blue unit and a Gold unit of one model are two
+ * lookups and two pictures. Grouping them together, as before, gave the
+ * whole product whichever colour happened to be looked up first.
+ *
+ * A COLOUR IS SKIPPED WHEN IT IS ALREADY COVERED — any unit of it with a real
+ * photo, or with a press render already attached. A Commons stock photo
+ * counts as covered too, unless the caller asked to replace those: that is
+ * the one case where a unit that HAS a photo is touched, and it is never a
+ * real one.
  */
 export function planPhotoBackfill(items: Record<string, unknown>[]): PhotoBackfillGroup[] {
-  const groups = new Map<string, { brand: string; model: string; colours: string[]; need: string[]; has: boolean }>();
+  interface Bucket {
+    key: string; brand: string; model: string; colour: string;
+    need: string[]; weak: string[]; covered: boolean;
+  }
+  const buckets = new Map<string, Bucket>();
+  const coloursOf = new Map<string, Set<string>>();
+
   for (const item of items) {
     const key = productKey(item);
     if (!key) continue;                       // not a syncable phone or tablet
     const id = photoIdentity(item);
     if (!id || !canSearch(id.brand, id.model)) continue;
-    const g = groups.get(key) ?? { brand: id.brand, model: id.model, colours: [], need: [], has: false };
-    const photos = Array.isArray(item.photos) ? (item.photos as unknown[]) : [];
-    // ONE RULE, STATED ONCE: a product where any unit already has a photo is
-    // dropped below. So a unit that has one is not merely left out of `need`
-    // — nothing in its group is touched at all, which is what "never
-    // overwrite a unit that already has any photo" has to mean when the
-    // photo is attached per product.
-    if (photos.length > 0) {
-      g.has = true;
+
+    const colour = String(item.color ?? "").trim();
+    // Normalised, so "BLACK" and "Black" are one colour and one lookup —
+    // the same conflation shopifyPolicy.ts now makes for the variant itself.
+    const slot = colour.toLowerCase().replace(/\s+/g, " ");
+    const id2 = `${key}|${slot}`;
+    const colours = coloursOf.get(key) ?? new Set<string>();
+    colours.add(slot);
+    coloursOf.set(key, colours);
+
+    const b = buckets.get(id2)
+      ?? { key, brand: id.brand, model: id.model, colour, need: [], weak: [], covered: false };
+    const photos = Array.isArray(item.photos) ? (item.photos as Record<string, unknown>[]) : [];
+    if (!photos.length) {
+      b.need.push(String(item.id ?? ""));
+    } else if (photos.some(p => String(p.kind ?? "") === "real" || isPressPhoto(p))) {
+      b.covered = true;
     } else {
-      g.need.push(String(item.id ?? ""));
-      const colour = String(item.color ?? "").trim();
-      if (colour) g.colours.push(colour);
+      b.weak.push(String(item.id ?? ""));
     }
-    groups.set(key, g);
+    buckets.set(id2, b);
   }
 
   const out: PhotoBackfillGroup[] = [];
-  for (const [key, g] of groups) {
-    if (g.has || !g.need.length) continue;
-    out.push({ key, brand: g.brand, model: g.model, colour: commonest(g.colours), itemIds: g.need.filter(Boolean) });
+  for (const b of buckets.values()) {
+    if (b.covered) continue;
+    if (!b.need.length && !b.weak.length) continue;
+    out.push({
+      key: b.key,
+      brand: b.brand,
+      model: b.model,
+      colour: b.colour,
+      itemIds: b.need.filter(Boolean),
+      replaceIds: b.weak.filter(Boolean),
+      soleColour: (coloursOf.get(b.key)?.size ?? 1) === 1,
+    });
   }
-  return out.sort((a, b) => b.itemIds.length - a.itemIds.length);
+  // Most listings fixed per lookup first.
+  return out.sort((a, b) =>
+    (b.itemIds.length + b.replaceIds.length) - (a.itemIds.length + a.replaceIds.length)
+    || a.key.localeCompare(b.key)
+    || a.colour.localeCompare(b.colour));
 }
 
 /** The colour most units in the group are, so one lookup suits the most of them. */
-function commonest(values: string[]): string {
-  const counts = new Map<string, number>();
-  for (const v of values) counts.set(v, (counts.get(v) ?? 0) + 1);
-  let best = "";
-  let n = 0;
-  for (const [v, c] of [...counts].sort(([a], [b]) => a.localeCompare(b))) {
-    if (c > n) { best = v; n = c; }
-  }
-  return best;
-}
+
