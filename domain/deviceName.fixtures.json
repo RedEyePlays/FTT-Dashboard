@@ -155,7 +155,7 @@
       "name": "Samsung S24 Ultra",
       "expect": {
         "brand": "Samsung",
-        "model": "S24 Ultra"
+        "model": "Galaxy S24 Ultra"
       }
     },
     {
@@ -326,6 +326,69 @@
     {
       "name": "Unlocked",
       "expect": null
+    },
+    {
+      "name": "iPhone 14+",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone 14 Plus"
+      }
+    },
+    {
+      "name": "iPhone 14 Plus",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone 14 Plus"
+      }
+    },
+    {
+      "name": "iPhone 14+ 256GB Purple",
+      "expect": {
+        "brand": "Apple",
+        "model": "iPhone 14 Plus"
+      }
+    },
+    {
+      "name": "Samsung A54",
+      "expect": {
+        "brand": "Samsung",
+        "model": "Galaxy A54"
+      }
+    },
+    {
+      "name": "Samsung Note 20 Ultra",
+      "expect": {
+        "brand": "Samsung",
+        "model": "Galaxy Note 20 Ultra"
+      }
+    },
+    {
+      "name": "Samsung Z Flip 5",
+      "expect": {
+        "brand": "Samsung",
+        "model": "Galaxy Z Flip 5"
+      }
+    },
+    {
+      "name": "Samsung Tab S9",
+      "expect": {
+        "brand": "Samsung",
+        "model": "Galaxy Tab S9"
+      }
+    },
+    {
+      "name": "Samsung Galaxy S23",
+      "expect": {
+        "brand": "Samsung",
+        "model": "Galaxy S23"
+      }
+    },
+    {
+      "name": "samsung galaxy s23 Cream",
+      "expect": {
+        "brand": "Samsung",
+        "model": "Galaxy S23"
+      }
     }
   ],
   "_grouping_comment": [
@@ -354,6 +417,17 @@
       "iPhone 13 Unlocked",
       "iphone 13 rogers 128GB",
       "iPhone 13 Locked Bell"
+    ],
+    [
+      "iPhone 14+",
+      "iPhone 14 Plus",
+      "iPhone 14+ 128GB Blue",
+      "IPHONE 14 PLUS - Good"
+    ],
+    [
+      "Samsung S24 Ultra",
+      "Galaxy S24 Ultra",
+      "Samsung Galaxy S24 Ultra 256GB Titanium Blue"
     ]
   ],
   "_items_comment": [
@@ -362,7 +436,7 @@
     "syncSkipReason cannot disagree about why a phone is not on the website.",
     "",
     "`listable` is FTT-000828 as the owner reported it: an iPhone 15 Pro with",
-    "no deviceType, no brand and no model \u2014 the shape most of the shelf is in,",
+    "no deviceType, no brand and no model — the shape most of the shelf is in,",
     "and the unit that used to be silently skipped."
   ],
   "items": [

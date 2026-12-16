@@ -221,6 +221,40 @@ export function productHandle(item: Record<string, unknown>): string | undefined
   return slug ? `ftt-${slug}` : undefined;
 }
 
+/**
+ * THE HANDLES THIS PRODUCT USED TO HAVE.
+ *
+ * Reading the model better changes the handle, and `productSet` upserts on
+ * the handle — so "iPhone 14+" becoming "iPhone 14 Plus" would leave the live
+ * `ftt-apple-iphone-14` draft sitting there with a stale count while a second
+ * product appeared beside it. Nineteen drafts are already on the store under
+ * the old spellings.
+ *
+ * So before creating anything, the sync asks whether a product exists at one
+ * of these, and if it does it keeps writing to THAT handle. The handle is
+ * invisible to a customer; a duplicate product is not.
+ *
+ * Both entries are mechanical consequences of the two renames:
+ *   - "iPhone 14+" slugged to `ftt-apple-iphone-14`, because "+" is
+ *     punctuation and was dropped; the Plus is now a word.
+ *   - "S24 Ultra" slugged to `ftt-samsung-s24-ultra`; the Galaxy is now
+ *     spelled out.
+ *
+ * A legacy handle is only ever USED when a product is actually found at it,
+ * so a wrong guess here cannot create or overwrite anything.
+ */
+export function legacyHandles(handle: string): string[] {
+  const out = new Set<string>();
+  const add = (h: string) => { if (h && h !== handle) out.add(h); };
+
+  const noPlus = handle.replace(/-plus$/, "");
+  add(noPlus);
+  const noGalaxy = handle.replace(/^ftt-samsung-galaxy-/, "ftt-samsung-");
+  add(noGalaxy);
+  add(noGalaxy.replace(/-plus$/, ""));
+  return [...out];
+}
+
 /** "iPhone 13" — the product title, in the shop's own words for the model. */
 export function productTitle(item: Record<string, unknown>): string {
   const id = deviceIdentity(item);
@@ -403,6 +437,55 @@ export function groupImage(group: Record<string, unknown>[]): GroupImage | undef
   return undefined;
 }
 
+/* ---------------- How it reads on the website ---------------- */
+
+/**
+ * "128" becomes "128GB".
+ *
+ * THE DASHBOARD STORES WHAT SOMEBODY TYPED, which at a counter is the number
+ * and nothing else. On the shop's own screens that is fine — the column is
+ * headed Storage. On a product page the variant dropdown just said "128",
+ * which reads like a model number or a price.
+ *
+ * A bare 1 or 2 is terabytes: nobody has sold a 1GB phone this century, and
+ * the shop does sell 1TB handsets. Anything else is gigabytes. A number that
+ * already carries its unit keeps it, in capitals.
+ */
+export function displayStorage(value: unknown): string {
+  const raw = str(value).trim();
+  if (!raw) return "";
+  const withUnit = raw.match(/^(\d+)\s*(gb|tb|mb)$/i);
+  if (withUnit) return `${withUnit[1]}${withUnit[2].toUpperCase()}`;
+  const bare = raw.match(/^(\d+)$/);
+  if (!bare) return raw;                      // "128GB (upgraded)" — leave it
+  const n = Number(bare[1]);
+  return n <= 2 ? `${n}TB` : `${n}GB`;
+}
+
+/**
+ * "BLACK", "black" and "Black" become one "Black".
+ *
+ * THE VARIANT SPLIT THIS FIXES was visible on the live drafts: the same
+ * colour typed three ways became three option values on one product, so a
+ * customer picking Black saw three Blacks at three prices. `groupKey` has
+ * always normalised the colour, so they were one variant internally — it was
+ * the VALUE sent to Shopify that was raw, taken from whichever unit happened
+ * to be first in the group.
+ *
+ * So this is the single spelling, and it is used both for a variant's value
+ * and for the product's option list. The two must agree exactly or Shopify
+ * creates a value for each.
+ */
+export function displayColour(value: unknown): string {
+  return str(value)
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLowerCase()
+    // Capitalise each run of letters, so "(product)red" reads "(Product)Red"
+    // rather than being left shouting or left lower case.
+    .replace(/[a-z]+/g, w => w.charAt(0).toUpperCase() + w.slice(1));
+}
+
 /* ---------------- The payload ---------------- */
 
 export interface ShopifyVariantPayload {
@@ -424,6 +507,18 @@ export interface ShopifyVariantPayload {
   onHand: number;
   description: string;
   sku: string;
+  /**
+   * The picture of THIS COLOUR, where there is one.
+   *
+   * The press-image library is filed per colour, so a product with a Blue
+   * and a Gold variant has two correct pictures and no reason to show one of
+   * them twice. Shopify takes a file per variant (`ProductVariantSetInput`),
+   * which is how a storefront swaps the image when a customer picks a colour.
+   *
+   * Absent when the colour has no photo of its own; the product-level image
+   * then stands for it, as it did before.
+   */
+  image?: GroupImage;
 }
 
 export interface ShopifyProductPayload {
@@ -485,15 +580,37 @@ export function buildProductPayload(
     if (list) list.push(item); else byKey.set(key, [item]);
   }
 
+  // THE PICTURE OF EACH COLOUR, gathered across the whole product: a Gold
+  // unit in the 256GB variant and one in the 128GB variant are the same
+  // colour and the same photograph, so a colour that has a picture anywhere
+  // has it everywhere.
+  // It runs groupImage over ALL the units of a colour rather than the first
+  // of them, so a real photo of one Blue handset beats a press render on
+  // another — the same rule the product-level image follows, applied one
+  // colour at a time.
+  const unitsByColour = new Map<string, Record<string, unknown>[]>();
+  for (const item of eligible) {
+    const colour = normalize(item.color);
+    if (!colour) continue;
+    const list = unitsByColour.get(colour);
+    if (list) list.push(item); else unitsByColour.set(colour, [item]);
+  }
+  const imageByColour = new Map<string, GroupImage>();
+  for (const [colour, units] of unitsByColour) {
+    const found = groupImage(units);
+    if (found) imageByColour.set(colour, found);
+  }
+
   const variants: ShopifyVariantPayload[] = [];
   for (const [key, group] of byKey) {
     const price = variantPrice(group);
     if (price == null) continue;              // isSyncable already guarantees one
+    const variantImage = imageByColour.get(normalize(group[0].color));
     variants.push({
       groupKey: key,
       optionValues: [
-        { optionName: "Storage", name: str(group[0].storage) },
-        { optionName: "Color", name: str(group[0].color) },
+        { optionName: "Storage", name: displayStorage(group[0].storage) },
+        { optionName: "Color", name: displayColour(group[0].color) },
         // THE GRADE, not the stored text — see `groupKey`. A unit saved as
         // "Like New" shows as Excellent, in the same variant as every other
         // Excellent one.
@@ -503,6 +620,7 @@ export function buildProductPayload(
       onHand: group.length,
       description: describeGroup(group),
       sku: variantSku(key),
+      ...(variantImage ? { image: variantImage } : {}),
     });
   }
   if (!variants.length) return undefined;

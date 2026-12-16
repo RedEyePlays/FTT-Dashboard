@@ -83,12 +83,23 @@ export const ShopifyPanel: React.FC<{
    * A product with no image is a product nobody clicks.
    */
   productsWithoutImage?: number;
+  /**
+   * Products showing a Wikimedia photo the press-image library could better.
+   *
+   * These are not missing an image, which is why the count above does not see
+   * them: they have an amateur keyword-search photograph where the
+   * manufacturer's own render of that exact phone in that exact colour now
+   * exists. Swapping it is a separate press, because it is the only thing
+   * here that touches a unit that already has a picture.
+   */
+  productsWithWeakPhoto?: number;
   /** Injected in tests; the real one is services/shopifyFunctions.ts. */
-  onBackfillPhotos?: (limit?: number) => Promise<BackfillPhotosResult>;
+  onBackfillPhotos?: (limit?: number, replaceStock?: boolean) => Promise<BackfillPhotosResult>;
 }> = ({
   meta, onSyncAll = shopifySyncAll, onRegisterWebhooks = shopifyRegisterWebhooks,
   ungradedCount = 0, onReviewUngraded, skips,
-  productsWithoutImage = 0, onBackfillPhotos = backfillStockPhotos,
+  productsWithoutImage = 0, productsWithWeakPhoto = 0,
+  onBackfillPhotos = backfillStockPhotos,
 }) => {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<ShopifySyncAllResult | null>(null);
@@ -105,12 +116,12 @@ export const ShopifyPanel: React.FC<{
   // snapshot catches up.
   const ordersComeBack = !!meta?.webhooksRegisteredAt || !!hookResult;
 
-  const findPhotos = async () => {
+  const findPhotos = async (replaceStock = false) => {
     setPhotoBusy(true);
     setPhotoError(null);
     setPhotoResult(null);
     try {
-      setPhotoResult(await onBackfillPhotos());
+      setPhotoResult(await onBackfillPhotos(undefined, replaceStock));
     } catch (e) {
       setPhotoError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -320,24 +331,46 @@ export const ShopifyPanel: React.FC<{
       {/* NO PICTURE — next to the skip breakdown, because it is the same
           kind of fact: a product that technically goes up and does nothing
           for anybody. */}
-      {productsWithoutImage > 0 && (
+      {(productsWithoutImage > 0 || productsWithWeakPhoto > 0) && (
         <div className="rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 text-sm space-y-2">
-          <p className="text-slate-800 dark:text-slate-100">
-            <b>{productsWithoutImage} product{productsWithoutImage === 1 ? '' : 's'} without an image.</b>
-            {' '}Stock photos come from Wikimedia, once per model — a real photo you take always wins.
-          </p>
+          {productsWithoutImage > 0 && (
+            <p className="text-slate-800 dark:text-slate-100">
+              <b>{productsWithoutImage} product{productsWithoutImage === 1 ? '' : 's'} without an image.</b>
+              {' '}Product photos come from the manufacturer\u2019s press renders, one per colour,
+              falling back to Wikimedia — a real photo you take always wins.
+            </p>
+          )}
+          {productsWithWeakPhoto > 0 && (
+            <p className="text-slate-800 dark:text-slate-100">
+              <b>{productsWithWeakPhoto} product{productsWithWeakPhoto === 1 ? '' : 's'} showing a
+              Wikimedia photo.</b>{' '}A press render of the exact model and colour is better where
+              there is one. This replaces the stock photo; it never touches a photo you took.
+            </p>
+          )}
           <div className="flex flex-wrap items-center gap-2">
+            {productsWithoutImage > 0 && (
             <button onClick={() => void findPhotos()} disabled={photoBusy}
               className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium bg-slate-700 hover:bg-slate-800 disabled:opacity-40 text-white">
               {photoBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <ImageIcon className="w-4 h-4" />}
               {photoBusy
                 ? 'Searching…'
-                : `Find stock photos for ${productsWithoutImage} product${productsWithoutImage === 1 ? '' : 's'} without one`}
+                : `Find product photos for ${productsWithoutImage} product${productsWithoutImage === 1 ? '' : 's'} without one`}
             </button>
+            )}
+            {productsWithWeakPhoto > 0 && (
+              <button onClick={() => void findPhotos(true)} disabled={photoBusy}
+                className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium border border-slate-300 dark:border-slate-600 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40">
+                {photoBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <ImageIcon className="w-4 h-4" />}
+                {photoBusy
+                  ? 'Searching…'
+                  : `Replace ${productsWithWeakPhoto} Wikimedia photo${productsWithWeakPhoto === 1 ? '' : 's'} with press renders`}
+              </button>
+            )}
             {photoResult && (
               <span className="text-sm text-slate-600 dark:text-slate-300">
                 Found {photoResult.found} of {photoResult.considered}, attached to {photoResult.attached} unit
                 {photoResult.attached === 1 ? '' : 's'}
+                {photoResult.replaced ? `, replaced on ${photoResult.replaced}` : ''}
                 {photoResult.resynced ? `, ${photoResult.resynced} re-synced` : ''}.
                 {photoResult.products > photoResult.considered
                   ? ` ${photoResult.products - photoResult.considered} left — press again.`

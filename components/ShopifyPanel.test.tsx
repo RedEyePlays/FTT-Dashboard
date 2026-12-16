@@ -337,20 +337,24 @@ describe('a run that did nothing does not look like a run with nothing to do', (
 describe('products with no picture', () => {
   const noop = async () => ({ products: 0, synced: 0, failed: 0 });
   const result = {
-    products: 7, considered: 7, found: 5, attached: 9, resynced: 5, failed: 0,
+    products: 7, considered: 7, found: 5, attached: 9, replaced: 0, resynced: 5, failed: 0,
   };
 
   it('SAYS NOTHING WHEN EVERY PRODUCT HAS ONE', () => {
     const v = mount(<ShopifyPanel onSyncAll={noop} productsWithoutImage={0} />);
     expect(v.text()).not.toMatch(/without an image/i);
-    expect(v.button('Find stock photos')).toBeUndefined();
+    expect(v.button('Find product photos')).toBeUndefined();
     v.unmount();
   });
 
   it('counts the products, and offers the fix', () => {
     const v = mount(<ShopifyPanel onSyncAll={noop} productsWithoutImage={7} />);
     expect(v.text()).toMatch(/7 products without an image/i);
-    expect(v.button('Find stock photos for 7 products')).toBeTruthy();
+    expect(v.button('Find product photos for 7 products')).toBeTruthy();
+    // And says nothing about replacing, because nothing needs replacing: the
+    // two counts are separate facts and only the true ones are shown.
+    expect(v.text()).not.toMatch(/Wikimedia photo/i);
+    expect(v.button('Replace')).toBeUndefined();
     v.unmount();
   });
 
@@ -365,7 +369,7 @@ describe('products with no picture', () => {
     const onBackfillPhotos = vi.fn(async () => result);
     const v = mount(<ShopifyPanel onSyncAll={noop} productsWithoutImage={7}
       onBackfillPhotos={onBackfillPhotos} />);
-    await act(async () => { click(v.button('Find stock photos')); });
+    await act(async () => { click(v.button('Find product photos')); });
     expect(onBackfillPhotos).toHaveBeenCalledTimes(1);
     expect(v.text()).toMatch(/Found 5 of 7/);
     expect(v.text()).toMatch(/attached to 9 units/);
@@ -376,7 +380,7 @@ describe('products with no picture', () => {
   it('says how many are left when the press hit its ceiling', async () => {
     const v = mount(<ShopifyPanel onSyncAll={noop} productsWithoutImage={30}
       onBackfillPhotos={async () => ({ ...result, products: 30, considered: 20, found: 14 })} />);
-    await act(async () => { click(v.button('Find stock photos')); });
+    await act(async () => { click(v.button('Find product photos')); });
     expect(v.text()).toMatch(/10 left — press again/);
     v.unmount();
   });
@@ -384,8 +388,68 @@ describe('products with no picture', () => {
   it('a failure is shown, not swallowed', async () => {
     const v = mount(<ShopifyPanel onSyncAll={noop} productsWithoutImage={7}
       onBackfillPhotos={async () => { throw new Error('Only the owner may do this.'); }} />);
-    await act(async () => { click(v.button('Find stock photos')); });
+    await act(async () => { click(v.button('Find product photos')); });
     expect(v.text()).toMatch(/Only the owner may do this/);
+    v.unmount();
+  });
+});
+
+describe('replacing a Wikimedia photo with a press render', () => {
+  const noop = async () => ({ products: 0, synced: 0, failed: 0 });
+  const result = {
+    products: 4, considered: 4, found: 4, attached: 0, replaced: 6, resynced: 4, failed: 0,
+  };
+
+  it('OFFERS NOTHING WHEN THERE IS NOTHING WEAK TO REPLACE', () => {
+    const v = mount(<ShopifyPanel onSyncAll={noop} productsWithoutImage={0} productsWithWeakPhoto={0} />);
+    expect(v.text()).not.toMatch(/Wikimedia photo/i);
+    expect(v.button('Replace')).toBeUndefined();
+    v.unmount();
+  });
+
+  it('counts them separately from the ones with no image at all', () => {
+    // They HAVE a picture, which is why the other count does not see them.
+    const v = mount(<ShopifyPanel onSyncAll={noop} productsWithoutImage={0} productsWithWeakPhoto={4} />);
+    expect(v.text()).toMatch(/4 products showing a\s+Wikimedia photo/i);
+    expect(v.text()).not.toMatch(/without an image/i);
+    expect(v.button('Replace 4 Wikimedia photos')).toBeTruthy();
+    v.unmount();
+  });
+
+  it('SAYS IT NEVER TOUCHES A PHOTO YOU TOOK', () => {
+    // The one mode that writes over an existing picture, so the button says
+    // what it will and will not do before it is pressed.
+    const v = mount(<ShopifyPanel onSyncAll={noop} productsWithWeakPhoto={4} />);
+    expect(v.text()).toMatch(/never touches a photo you took/i);
+    v.unmount();
+  });
+
+  it('THE REPLACE BUTTON ASKS FOR A REPLACE; THE FILL BUTTON DOES NOT', async () => {
+    const onBackfillPhotos = vi.fn(async () => result);
+    const v = mount(<ShopifyPanel onSyncAll={noop} productsWithoutImage={2}
+      productsWithWeakPhoto={4} onBackfillPhotos={onBackfillPhotos} />);
+
+    await act(async () => { click(v.button('Replace 4 Wikimedia photos')); });
+    expect(onBackfillPhotos).toHaveBeenLastCalledWith(undefined, true);
+
+    await act(async () => { click(v.button('Find product photos')); });
+    expect(onBackfillPhotos).toHaveBeenLastCalledWith(undefined, false);
+    v.unmount();
+  });
+
+  it('reports how many were replaced', async () => {
+    const v = mount(<ShopifyPanel onSyncAll={noop} productsWithWeakPhoto={4}
+      onBackfillPhotos={async () => result} />);
+    await act(async () => { click(v.button('Replace 4 Wikimedia photos')); });
+    expect(v.text()).toMatch(/replaced on 6/);
+    v.unmount();
+  });
+
+  it('and says nothing about replacing when nothing was', async () => {
+    const v = mount(<ShopifyPanel onSyncAll={noop} productsWithoutImage={7}
+      onBackfillPhotos={async () => ({ ...result, replaced: 0 })} />);
+    await act(async () => { click(v.button('Find product photos')); });
+    expect(v.text()).not.toMatch(/replaced on/);
     v.unmount();
   });
 });

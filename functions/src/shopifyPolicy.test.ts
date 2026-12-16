@@ -7,7 +7,7 @@ import { FORBIDDEN_ITEM_FIELDS } from "./showroomPolicy";
 import {
   DEBOUNCE_MS, OPTION_NAMES, SHOPIFY_API_VERSION, SYNCABLE_DEVICE_TYPES,
   ShopifyProductPayload, backoffMs, batteryRange, buildProductPayload, describeGroup,
-  groupImage, groupKey, inventoryIdempotencyKey, productKey, syncSkipReason, inventoryQuantitiesInput, isSyncable, keysToRecompute, normalize,
+  displayColour, displayStorage, groupImage, legacyHandles, groupKey, inventoryIdempotencyKey, productKey, syncSkipReason, inventoryQuantitiesInput, isSyncable, keysToRecompute, normalize,
   payloadHash, productHandle, productKeysToRecompute, shouldSkipSync, syncEnabled,
   variantPrice, variantSku,
 } from "./shopifyPolicy";
@@ -542,8 +542,138 @@ test("the payload is only ever the fields this module builds", () => {
     "descriptionHtml", "handle", "image", "productOptions", "productType", "title", "variants", "vendor",
   ]);
   assert.deepEqual(Object.keys(payload.variants[0]).sort(), [
-    "description", "groupKey", "onHand", "optionValues", "price", "sku",
+    // `image` is the colour's own picture, added so a storefront can swap the
+    // photo when a customer picks a colour. It is a URL and an attribution
+    // line and nothing else — see GroupImage.
+    "description", "groupKey", "image", "onHand", "optionValues", "price", "sku",
   ]);
+});
+
+/* ===================================================================== *
+ * A HANDLE NEVER MOVES
+ * ===================================================================== */
+
+test("THE HANDLES A RENAMED MODEL USED TO HAVE", () => {
+  // "iPhone 14+" slugged to ftt-apple-iphone-14, because "+" is punctuation
+  // and was dropped. Nineteen drafts are on the store under spellings like it.
+  assert.deepEqual(legacyHandles("ftt-apple-iphone-14-plus"), ["ftt-apple-iphone-14"]);
+  assert.deepEqual(legacyHandles("ftt-samsung-galaxy-s24-ultra"), ["ftt-samsung-s24-ultra"]);
+  assert.deepEqual(legacyHandles("ftt-samsung-galaxy-s23-plus"),
+    ["ftt-samsung-galaxy-s23", "ftt-samsung-s23-plus", "ftt-samsung-s23"]);
+});
+
+test("a handle that never changed has no previous name", () => {
+  assert.deepEqual(legacyHandles("ftt-apple-iphone-13"), []);
+  assert.deepEqual(legacyHandles("ftt-google-pixel-8-pro"), []);
+});
+
+test("it never offers the handle itself, which would be a wasted read", () => {
+  for (const h of ["ftt-apple-iphone-14-plus", "ftt-samsung-galaxy-s24-ultra", "ftt-apple-iphone-13"]) {
+    assert.ok(!legacyHandles(h).includes(h), h);
+  }
+});
+
+test("THE RENAMES ARE THE ONLY THING IT UNDOES", () => {
+  // A guess here is harmless — a legacy handle is only used when a product is
+  // actually found at it — but it costs a Shopify read per sync, so it is
+  // kept to the two renames that happened.
+  assert.deepEqual(legacyHandles("ftt-apple-iphone-13-pro-max"), []);
+  assert.deepEqual(legacyHandles("ftt-samsung-galaxy-z-flip-5"),
+    ["ftt-samsung-z-flip-5"]);
+});
+
+/* ===================================================================== *
+ * HOW IT READS ON THE WEBSITE
+ * ===================================================================== */
+
+test("STORAGE CARRIES ITS UNIT — \"128\" read like a model number", () => {
+  const table: [string, string][] = [
+    ["128", "128GB"], ["256", "256GB"], ["512", "512GB"], ["64", "64GB"],
+    ["1", "1TB"], ["2", "2TB"],
+    ["128GB", "128GB"], ["128gb", "128GB"], ["256 GB", "256GB"], ["1tb", "1TB"],
+  ];
+  for (const [input, want] of table) {
+    assert.equal(displayStorage(input), want, input);
+  }
+});
+
+test("and something that is not a plain size is left exactly as typed", () => {
+  for (const odd of ["128GB (upgraded)", "dual 256", "unknown"]) {
+    assert.equal(displayStorage(odd), odd, odd);
+  }
+  assert.equal(displayStorage(""), "");
+  assert.equal(displayStorage(undefined), "");
+});
+
+test("ONE SPELLING PER COLOUR — three Blacks were three option values", () => {
+  for (const shouting of ["BLACK", "black", "Black", " black ", "bLaCk"]) {
+    assert.equal(displayColour(shouting), "Black", shouting);
+  }
+  assert.equal(displayColour("natural titanium"), "Natural Titanium");
+  assert.equal(displayColour("TEAL"), "Teal");
+  assert.equal(displayColour("sierra  blue"), "Sierra Blue");
+  assert.equal(displayColour("(PRODUCT)RED"), "(Product)Red");
+});
+
+test("THE VARIANT VALUE AND THE OPTION LIST AGREE, or Shopify makes two", () => {
+  // The bug on the live store: `groupKey` normalised the colour so the units
+  // were one variant, but the VALUE sent came raw off whichever unit was
+  // first. One spelling in both places is the fix.
+  const shelf = [
+    stored({ id: "a", color: "BLACK", storage: "128" }),
+    stored({ id: "b", color: "black", storage: "256" }),
+    stored({ id: "c", color: "Black", storage: "256" }),
+  ];
+  const payload = buildProductPayload(shelf)!;
+  const colours = payload.productOptions.find(o => o.name === "Color")!.values;
+  assert.deepEqual(colours, [{ name: "Black" }]);
+  for (const v of payload.variants) {
+    assert.equal(v.optionValues.find(o => o.optionName === "Color")!.name, "Black");
+  }
+  const storages = payload.productOptions.find(o => o.name === "Storage")!.values.map(v => v.name);
+  assert.deepEqual(storages.sort(), ["128GB", "256GB"]);
+});
+
+test("EACH COLOUR CARRIES ITS OWN PICTURE", () => {
+  const payload = buildProductPayload([
+    stored({ id: "a", color: "Blue", photos: [{ kind: "stock", url: "blue.jpg", credit: "press" }] }),
+    stored({ id: "b", color: "Gold", photos: [{ kind: "stock", url: "gold.jpg", credit: "press" }] }),
+    stored({ id: "c", color: "Gold", storage: "256", photos: [] }),
+  ])!;
+  const byColour = new Map(payload.variants.map(v =>
+    [v.optionValues.find(o => o.optionName === "Color")!.name, v.image?.url]));
+  assert.equal(byColour.get("Blue"), "blue.jpg");
+  assert.equal(byColour.get("Gold"), "gold.jpg");
+});
+
+test("a colour's picture reaches every variant of that colour", () => {
+  // One Gold unit has the photo; the other storage size is the same colour
+  // and the same photograph.
+  const payload = buildProductPayload([
+    stored({ id: "a", color: "Gold", storage: "128", photos: [{ kind: "stock", url: "gold.jpg" }] }),
+    stored({ id: "b", color: "Gold", storage: "256", photos: [] }),
+  ])!;
+  assert.equal(payload.variants.length, 2);
+  for (const v of payload.variants) assert.equal(v.image?.url, "gold.jpg");
+});
+
+test("a colour with no photo carries none, rather than another colour's", () => {
+  const payload = buildProductPayload([
+    stored({ id: "a", color: "Blue", photos: [{ kind: "stock", url: "blue.jpg" }] }),
+    stored({ id: "b", color: "Gold", photos: [] }),
+  ])!;
+  const gold = payload.variants.find(v =>
+    v.optionValues.find(o => o.optionName === "Color")!.name === "Gold")!;
+  assert.equal(gold.image, undefined);
+});
+
+test("A REAL PHOTO IS STILL THE ONE THAT WINS, per colour too", () => {
+  const payload = buildProductPayload([
+    stored({ id: "a", color: "Blue", photos: [{ kind: "stock", url: "press.jpg", credit: "press" }] }),
+    stored({ id: "b", color: "Blue", storage: "256", photos: [{ kind: "real", url: "shelf.jpg" }] }),
+  ])!;
+  assert.equal(payload.variants[0].image?.url, "shelf.jpg");
+  assert.equal(payload.variants[0].image?.credit, undefined);
 });
 
 /* ===================================================================== *

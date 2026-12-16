@@ -176,6 +176,11 @@ export interface InferredDevice {
 export function inferBrandModel(name: unknown): InferredDevice | null {
   const raw = typeof name === 'string' ? name : '';
   const cleaned = raw
+    // "iPhone 14+" IS "iPhone 14 Plus", and it reached Shopify as "iPhone 14"
+    // because the next line but four treats "+" as punctuation and drops it —
+    // so the Plus and the plain 14 became one product at one price. Done
+    // first, before anything can strip the character.
+    .replace(/\+/g, ' Plus')
     .replace(STORAGE, ' ')
     .replace(COLOURS, ' ')
     .replace(GRADES, ' ')
@@ -206,7 +211,35 @@ export function inferBrandModel(name: unknown): InferredDevice | null {
   // list, and nothing to group it with.
   if (!model) return null;
 
-  return { brand, model };
+  return { brand, model: galaxify(brand, model) };
+}
+
+/**
+ * "S24 Ultra" is a Galaxy S24 Ultra.
+ *
+ * SAMSUNG'S PHONE LINES ARE ALL GALAXY — S, A, Z, Note and Tab — and the shop
+ * writes the Galaxy off because everyone knows it. Shopify customers do not:
+ * the listing read "Samsung S24 Ultra", which is not what the box says and
+ * not what anyone searches for.
+ *
+ * It also makes the press-image library work at all, since every file there
+ * is named "Samsung Galaxy S24 Ultra …". A model the library cannot name is
+ * a listing with no picture.
+ *
+ * Narrow on purpose: only those five lines, and only when the Galaxy is not
+ * already there. A Samsung TV or a Samsung SSD is not a Galaxy anything, and
+ * a bare "Fold 4" is left alone — the phone is a Galaxy Z Fold 4, so the Z is
+ * reached through the Z rule and guessing the rest would name no phone.
+ */
+const GALAXY_LINES = /^(?:[saz]\d|note\b|tab\b|z\b)/i;
+
+function galaxify(brand: string, model: string): string {
+  if (brand !== 'Samsung') return model;
+  // No "is it already a Galaxy?" check: the pattern anchors on the LINE
+  // token, so "Galaxy S24 Ultra" cannot match it and cannot be prefixed
+  // twice. A second guard saying so was here and could not be tested,
+  // because nothing it rejected ever reached it.
+  return GALAXY_LINES.test(model) ? `Galaxy ${model}` : model;
 }
 
 /**
