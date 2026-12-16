@@ -39,6 +39,11 @@ export { buildShareLookup } from "./buildLookup";
 // worse than no photo, and an unlicensed one is worse than both.
 export { autoDevicePhoto, findDevicePhoto } from "./deviceImage";
 
+// The one-time sweep for stock already on the shelf. The trigger above only
+// ever fired on a create or on a change to what it searches on, so it has
+// never run for existing devices — see src/deviceImage.ts.
+export { backfillStockPhotos } from "./deviceImage";
+
 // The counter kiosk's listing. No account is signed into the tablet: it is
 // identified by an unguessable token, and everything returned is built from
 // an allow-list (showroomPolicy.ts). Assume the tablet is picked up by

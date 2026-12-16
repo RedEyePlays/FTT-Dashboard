@@ -79,6 +79,18 @@ const SHOPIFY_CLIENT_ID = defineString("SHOPIFY_CLIENT_ID", { default: "" });
 const SHOPIFY_SYNC = defineString("SHOPIFY_SYNC", { default: "off" });
 
 const SECRETS = [SHOPIFY_ADMIN_TOKEN, SHOPIFY_CLIENT_SECRET];
+
+/**
+ * The same secrets, for a function in another file that calls the sync.
+ *
+ * A Cloud Function only receives a secret it declares, so a callable that
+ * ends by re-running the sync has to declare these too — otherwise the
+ * token lookup fails at the last step with nothing to say why.
+ */
+export const SHOPIFY_SECRETS = SECRETS;
+
+/** The configured Shopify location, for callers in other files. */
+export const shopifyLocationId = (): string => SHOPIFY_LOCATION_ID.value().trim();
 const REGION = "us-central1";
 
 /* ---------------- The Shopify client ---------------- */

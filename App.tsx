@@ -134,7 +134,7 @@ import {
 } from './domain/payGroups';
 import { buildAlerts } from './domain/alerts';
 import { UNGRADED_FILTER, needsGrading } from './domain/deviceSpecs';
-import { shopifySkipBreakdown } from './domain/shopifyEligibility';
+import { productsWithoutImage, shopifySkipBreakdown } from './domain/shopifyEligibility';
 import { changedSettingsSections } from './domain/audit';
 import { settlementDrawerEffect, dropOffAcceptDrawerEffect } from './domain/dropoffs';
 import { InvSection, DEFAULT_INV_SECTION, invPath, parseInvPath } from './domain/inventoryNav';
@@ -749,6 +749,7 @@ const App: React.FC = () => {
    * wrong. Owner-only in practice — the panel is the only reader.
    */
   const shopifySkips = useMemo(() => shopifySkipBreakdown(data), [data]);
+  const shopifyNoImage = useMemo(() => productsWithoutImage(data), [data]);
 
   // The Shopify panel's "Review them in Inventory" link. Held here because
   // InventoryView unmounts on every view change, so the filter has to arrive
@@ -4654,6 +4655,7 @@ const App: React.FC = () => {
                        with nothing to go on. */
                     ungradedCount={ungradedDevices}
                     skips={shopifySkips}
+                    productsWithoutImage={shopifyNoImage}
                     onReviewUngraded={() => { setInvStatusFilter(UNGRADED_FILTER); goInventory('phones'); }}
                   />
                 : undefined}

@@ -69,3 +69,32 @@ export const shopifyRegisterWebhooks = async (): Promise<ShopifyRegisterResult> 
   const res = await callRegister({});
   return res.data;
 };
+
+
+/**
+ * "Find stock photos for the products that have none."
+ *
+ * Owner-only, server-side. One Wikimedia lookup PER PRODUCT rather than per
+ * unit — eight hundred handsets are about a hundred and fifty models — and
+ * it never overwrites a photo that already exists.
+ */
+export interface BackfillPhotosResult {
+  /** Products with no image at all. */
+  products: number;
+  /** How many of them this press looked at (there is a per-press ceiling). */
+  considered: number;
+  found: number;
+  /** Units the photo was attached to. */
+  attached: number;
+  /** Products re-pushed to Shopify so the image actually appears. */
+  resynced: number;
+  failed: number;
+}
+
+const callBackfill = httpsCallable<{ limit?: number }, BackfillPhotosResult>(functions, 'backfillStockPhotos');
+
+export const backfillStockPhotos = async (limit?: number): Promise<BackfillPhotosResult> => {
+  assertOnline();
+  const res = await callBackfill(limit ? { limit } : {});
+  return res.data;
+};
