@@ -5,7 +5,8 @@ import * as admin from "firebase-admin";
 import {
   SHOPIFY_API_VERSION, ShopifyProductPayload, ThrottleStatus,
   backoffMs, buildProductPayload, inventoryQuantitiesInput, isSyncable,
-  payloadHash, productKey, productKeysToRecompute, shouldSkipSync, syncEnabled,
+  inventoryIdempotencyKey, payloadHash, productKey, productKeysToRecompute,
+  shouldSkipSync, syncEnabled,
 } from "./shopifyPolicy";
 
 /**
@@ -241,9 +242,22 @@ const PRODUCT_SET = `#graphql
     }
   }`;
 
+/*
+ * THE @idempotent DIRECTIVE IS NOT OPTIONAL. Since API 2026-04
+ * `inventorySetQuantities` refuses to run without it, and this project pins
+ * 2026-10 — so every stock write came back "The @idempotent directive is
+ * required for this mutation but was not provided", the products were
+ * created by `productSet`, and eighteen drafts sat at zero advertising
+ * nothing.
+ *
+ * The directive goes on the FIELD, after its arguments and before the
+ * selection set, with the key as an operation variable. See
+ * shopifyPolicy.ts's `inventoryIdempotencyKey` for what goes in it and why
+ * that is the hard part.
+ */
 const INVENTORY_SET = `#graphql
-  mutation SetInventory($input: InventorySetQuantitiesInput!) {
-    inventorySetQuantities(input: $input) {
+  mutation SetInventory($input: InventorySetQuantitiesInput!, $idempotencyKey: String!) {
+    inventorySetQuantities(input: $input) @idempotent(key: $idempotencyKey) {
       inventoryAdjustmentGroup { id }
       userErrors { field message code }
     }
@@ -290,6 +304,7 @@ async function upsertProduct(
   graphql: GraphqlFn,
   payload: ShopifyProductPayload,
   locationId: string,
+  intent: { storeDomain: string; epoch: number },
 ): Promise<{ sku: string; variantId: string }[]> {
   const existing = await readProduct(graphql, payload.handle);
 
@@ -353,6 +368,7 @@ async function upsertProduct(
       referenceDocumentUri: "ftt-dashboard://inventory-sync",
       quantities: inventoryQuantitiesInput(rows, locationId),
     },
+    idempotencyKey: inventoryIdempotencyKey({ ...intent, locationId, rows }),
   });
   const invErrs = ((inventoryBody.data?.inventorySetQuantities as Record<string, any>)?.userErrors ?? []) as
     { message?: string }[];
@@ -370,7 +386,12 @@ async function upsertProduct(
  * ranking the page earned — and the shop will have another iPhone 13 next
  * week. "Sold out" is the honest state and it is also the useful one.
  */
-async function zeroOutProduct(graphql: GraphqlFn, handle: string, locationId: string): Promise<void> {
+async function zeroOutProduct(
+  graphql: GraphqlFn,
+  handle: string,
+  locationId: string,
+  intent: { storeDomain: string; epoch: number },
+): Promise<void> {
   const existing = await readProduct(graphql, handle);
   if (!existing) return;                        // never pushed; nothing to zero
   const rows = existing.variants
@@ -378,6 +399,7 @@ async function zeroOutProduct(graphql: GraphqlFn, handle: string, locationId: st
     .map(v => ({ inventoryItemId: v.inventoryItemId, quantity: 0 }));
   if (!rows.length) return;
   await graphql(INVENTORY_SET, {
+    idempotencyKey: inventoryIdempotencyKey({ ...intent, locationId, rows }),
     input: {
       name: "available",
       reason: "correction",
@@ -413,7 +435,11 @@ export async function syncProductKey(
   key: string,
   graphql: GraphqlFn,
   locationId: string,
-  opts: { items?: Record<string, unknown>[]; brandHint?: string; now?: number; db?: Db } = {},
+  opts: {
+    items?: Record<string, unknown>[]; brandHint?: string; now?: number; db?: Db;
+    /** Injected by the tests; the real one comes from config. */
+    storeDomain?: string;
+  } = {},
 ): Promise<"synced" | "zeroed" | "skipped"> {
   const now = opts.now ?? Date.now();
   const store = opts.db ?? db();
@@ -475,6 +501,7 @@ export async function syncProductKey(
 
   const payload = buildProductPayload(members);
   const stateRef = store.doc(`user_data/${ws}/shopifySync/${encodeURIComponent(key)}`);
+  const storeDomain = opts.storeDomain ?? SHOPIFY_STORE_DOMAIN.value().trim();
 
   if (!payload) {
     // Nothing eligible left. If this product was ever pushed, it is sold out
@@ -482,9 +509,10 @@ export async function syncProductKey(
     const prior = (await stateRef.get()).data() as Record<string, unknown> | undefined;
     const handle = String(prior?.handle ?? "");
     if (!handle) return "skipped";
-    await zeroOutProduct(graphql, handle, locationId);
+    const epoch = writeEpoch(prior);
+    await zeroOutProduct(graphql, handle, locationId, { storeDomain, epoch });
     await stateRef.set(
-      { handle, hash: "", syncedAt: now, quantity: 0, error: null },
+      { handle, hash: "", syncedAt: now, quantity: 0, writeEpoch: epoch + 1, error: null },
       { merge: true },
     );
     return "zeroed";
@@ -494,7 +522,13 @@ export async function syncProductKey(
   const prior = (await stateRef.get()).data() as Record<string, unknown> | undefined;
   if (shouldSkipSync(prior, hash, now)) return "skipped";
 
-  const variants = await upsertProduct(graphql, payload, locationId);
+  // THE EPOCH ADVANCES ONLY ON SUCCESS. It is read here, used in the key,
+  // and written back incremented below — which is only reached if the push
+  // worked. A failed attempt therefore retries under the SAME key (safe to
+  // repeat), while the next genuinely new write gets a fresh one even if it
+  // happens to restore an earlier quantity.
+  const epoch = writeEpoch(prior);
+  const variants = await upsertProduct(graphql, payload, locationId, { storeDomain, epoch });
 
   // WHICH VARIANT IS WHICH GROUP — the half of this that order import needs.
   //
@@ -512,6 +546,7 @@ export async function syncProductKey(
       hash,
       syncedAt: now,
       quantity: payload.variants.reduce((n, v) => n + v.onHand, 0),
+      writeEpoch: epoch + 1,
       // The variant ids keyed by GROUP KEY as well, so the product document
       // alone answers "what did we push" without a second query.
       variantIds: Object.fromEntries(
@@ -598,6 +633,18 @@ async function recordVariants(
   }
   if (writes) await batch.commit();
 }
+
+/**
+ * How many times this product has been pushed successfully.
+ *
+ * Absent on every document written before this existed, which reads as 0 —
+ * so the first write after deploying gets a key nothing has seen, which is
+ * exactly what the eighteen stuck drafts need.
+ */
+const writeEpoch = (prior: Record<string, unknown> | undefined): number => {
+  const n = Number(prior?.writeEpoch ?? 0);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 0;
+};
 
 /**
  * A brand string a Firestore equality query can be trusted with.

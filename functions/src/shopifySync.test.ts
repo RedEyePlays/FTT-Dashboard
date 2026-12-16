@@ -99,7 +99,7 @@ import { productKey } from "./shopifyPolicy";
 
 const LOCATION = "gid://shopify/Location/9";
 
-interface Call { op: string; variables: Record<string, unknown> }
+interface Call { op: string; query: string; variables: Record<string, unknown> }
 
 function fakeShopify(opts: { existing?: boolean } = {}) {
   const calls: Call[] = [];
@@ -109,7 +109,7 @@ function fakeShopify(opts: { existing?: boolean } = {}) {
   const graphql = async (query: string, variables: Record<string, unknown>) => {
     const op = /mutation (\w+)|query (\w+)/.exec(query);
     const name = op?.[1] || op?.[2] || "unknown";
-    calls.push({ op: name, variables });
+    calls.push({ op: name, query, variables });
     if (name === "ProductByHandle") {
       if (!opts.existing) return { data: { productByIdentifier: null } };
       return {
@@ -776,4 +776,187 @@ test("storedBrandHint refuses a stored brand that disagrees with the product", a
   await syncProductKey("ws1", KEY, shop.graphql, LOCATION, { db: store() });
   const lookup = db.writes.find(w => w.path.includes("/shopifyVariants/"));
   assert.equal(lookup?.data.brandHint, "", "a disagreeing brand must not become a query value");
+});
+
+/* ===================================================================== *
+ * THE @idempotent DIRECTIVE
+ * ===================================================================== */
+
+test("THE SetInventory DOCUMENT CARRIES THE DIRECTIVE", async () => {
+  // Since API 2026-04 the mutation refuses to run without it, and this
+  // project pins 2026-10. Without it every stock write came back "The
+  // @idempotent directive is required for this mutation but was not
+  // provided" — products created, eighteen drafts sitting at zero.
+  db.seed("user_data/ws1/inventory/a", phone());
+  const shop = fakeShopify();
+  await syncProductKey("ws1", KEY, shop.graphql, LOCATION, { db: store(), storeDomain: "s.myshopify.com" });
+
+  const call = shop.op("SetInventory")[0];
+  assert.ok(call, "no inventory write was attempted");
+  assert.match(call.query, /@idempotent\(key: \$idempotencyKey\)/);
+  // Declared on the operation, or the variable is unused and the server
+  // rejects the document.
+  assert.match(call.query, /\$idempotencyKey: String!/);
+  assert.match(String(call.variables.idempotencyKey), /^ftt-inv-[0-9a-f]{64}$/);
+});
+
+test("zeroing a sold-out product sends a key too, and a DIFFERENT one", async () => {
+  // It is the same mutation, so it fails the same way without a key — and
+  // its intent (everything to 0) is not the intent of the set that put stock
+  // there, so it must not reuse that key.
+  db.seed(STATE, { handle: "ftt-apple-iphone-13", hash: "x", syncedAt: 1, writeEpoch: 0 });
+  const shop = fakeShopify({ existing: true });
+  const outcome = await syncProductKey("ws1", KEY, shop.graphql, LOCATION, { db: store(), storeDomain: "s.myshopify.com" });
+  assert.equal(outcome, "zeroed");
+
+  const zeroCall = shop.op("SetInventory")[0];
+  assert.match(String(zeroCall.variables.idempotencyKey), /^ftt-inv-[0-9a-f]{64}$/);
+  const zeroedTo = (zeroCall.variables.input as { quantities: { quantity: number }[] }).quantities;
+  assert.equal(zeroedTo[0].quantity, 0);
+
+  // The same items at a non-zero count is a different intent and a different
+  // key. Fresh fake so the two runs do not share recorded state.
+  db = new FakeDb();
+  db.seed("user_data/ws1/inventory/a", phone());
+  const setShop = fakeShopify({ existing: true });
+  await syncProductKey("ws1", KEY, setShop.graphql, LOCATION, { db: store(), storeDomain: "s.myshopify.com" });
+  assert.notEqual(
+    setShop.op("SetInventory")[0].variables.idempotencyKey,
+    zeroCall.variables.idempotencyKey,
+  );
+});
+
+test("THE OTHER MUTATIONS DO NOT GET ONE, because they do not take one", async () => {
+  // Checked against the 2026-10 schema: neither `productSet` nor
+  // `webhookSubscriptionCreate` carries the idempotency caution, and sending
+  // the directive to a mutation that does not define it is a document the
+  // server rejects outright. Asserted so a future "add it everywhere" tidy
+  // cannot quietly break the sync.
+  db.seed("user_data/ws1/inventory/a", phone());
+  const shop = fakeShopify();
+  await syncProductKey("ws1", KEY, shop.graphql, LOCATION, { db: store(), storeDomain: "s.myshopify.com" });
+
+  const upsert = shop.op("UpsertProduct")[0];
+  assert.ok(!upsert.query.includes("@idempotent"), "productSet must not carry the directive");
+  assert.equal(upsert.variables.idempotencyKey, undefined);
+  // And the read never does.
+  assert.ok(!shop.op("ProductByHandle")[0].query.includes("@idempotent"));
+});
+
+/* ===================================================================== *
+ * THE EIGHTEEN STUCK DRAFTS
+ * ===================================================================== */
+
+test("A PRODUCT WHOSE LAST SYNC FAILED AT THE INVENTORY STEP IS RETRIED", async () => {
+  // This is what has to be true for Sync all to fill the existing drafts.
+  // The failure throws inside upsertProduct, BEFORE the state document is
+  // written — so no hash was ever stored, and the debounce has nothing to
+  // match against. It is the absent hash that saves this, not the shared
+  // `now`.
+  db.seed("user_data/ws1/inventory/a", phone());
+  const failing = async (query: string, variables: Record<string, unknown>) => {
+    if (/ProductByHandle/.test(query)) return { data: { productByIdentifier: null } };
+    if (/UpsertProduct/.test(query)) {
+      const input = variables.input as { variants: { sku: string }[] };
+      return {
+        data: {
+          productSet: {
+            product: {
+              id: "gid://shopify/Product/1",
+              variants: { nodes: input.variants.map((v, i) => ({ id: `gid://shopify/ProductVariant/${i}`, sku: v.sku, inventoryItem: { id: `gid://shopify/InventoryItem/${i}` } })) },
+            },
+            userErrors: [],
+          },
+        },
+      };
+    }
+    return {
+      data: {
+        inventorySetQuantities: {
+          inventoryAdjustmentGroup: null,
+          userErrors: [{ message: "The @idempotent directive is required for this mutation but was not provided." }],
+        },
+      },
+    };
+  };
+
+  await assert.rejects(
+    () => syncProductKey("ws1", KEY, failing, LOCATION, { db: store(), storeDomain: "s.myshopify.com" }),
+    /@idempotent directive is required/,
+  );
+  // NOTHING was recorded as synced, which is what makes the retry possible.
+  const state = db.docs.get(STATE);
+  assert.equal(state, undefined, "a failed run must not store a hash");
+
+  // And the retry goes straight through.
+  const shop = fakeShopify();
+  assert.equal(
+    await syncProductKey("ws1", KEY, shop.graphql, LOCATION, { db: store(), storeDomain: "s.myshopify.com" }),
+    "synced",
+  );
+  assert.equal(shop.op("SetInventory").length, 1);
+});
+
+test("a RETRY reuses the key; the next real change does not", async () => {
+  // Reuse after a failure, regenerate after a success — Shopify's own rule.
+  db.seed("user_data/ws1/inventory/a", phone());
+  const first = fakeShopify();
+  await syncProductKey("ws1", KEY, first.graphql, LOCATION, { db: store(), storeDomain: "s.myshopify.com", now: 1 });
+  const firstKey = first.op("SetInventory")[0].variables.idempotencyKey;
+  assert.equal(Number(db.docs.get(STATE)!.writeEpoch), 1, "a success must advance the epoch");
+
+  // A second unit arrives: a genuinely different count, so a new key either
+  // way — but the epoch has moved too.
+  db.seed("user_data/ws1/inventory/b", phone());
+  const second = fakeShopify();
+  await syncProductKey("ws1", KEY, second.graphql, LOCATION, { db: store(), storeDomain: "s.myshopify.com", now: 999_999 });
+  assert.notEqual(second.op("SetInventory")[0].variables.idempotencyKey, firstKey);
+
+  // AND THE CASE A QUANTITY DIGEST ALONE CANNOT SEE: back to one unit, the
+  // same intent as the very first write. A stable key would be the key
+  // Shopify already applied, and the write would vanish.
+  db.docs.delete("user_data/ws1/inventory/b");
+  const third = fakeShopify();
+  await syncProductKey("ws1", KEY, third.graphql, LOCATION, { db: store(), storeDomain: "s.myshopify.com", now: 1_999_999 });
+  assert.notEqual(
+    third.op("SetInventory")[0].variables.idempotencyKey, firstKey,
+    "returning to an earlier quantity must not reuse the earlier key",
+  );
+});
+
+test("A FAILED ATTEMPT AND ITS RETRY CARRY THE SAME KEY", async () => {
+  // The directive's whole purpose. If the retry arrives under a new key,
+  // Shopify treats it as a new operation — which for an absolute set is
+  // harmless but means the protection does nothing at all, and the next
+  // mutation this pattern is copied to may not be absolute.
+  db.seed("user_data/ws1/inventory/a", phone());
+
+  const keys: unknown[] = [];
+  const mk = (failInventory: boolean) => async (query: string, variables: Record<string, unknown>) => {
+    if (/ProductByHandle/.test(query)) return { data: { productByIdentifier: null } };
+    if (/UpsertProduct/.test(query)) {
+      const input = variables.input as { variants: { sku: string }[] };
+      return {
+        data: {
+          productSet: {
+            product: {
+              id: "gid://shopify/Product/1",
+              variants: { nodes: input.variants.map((v, i) => ({ id: `gid://shopify/ProductVariant/${i}`, sku: v.sku, inventoryItem: { id: `gid://shopify/InventoryItem/${i}` } })) },
+            },
+            userErrors: [],
+          },
+        },
+      };
+    }
+    keys.push(variables.idempotencyKey);
+    return failInventory
+      ? { data: { inventorySetQuantities: { inventoryAdjustmentGroup: null, userErrors: [{ message: "upstream timeout" }] } } }
+      : { data: { inventorySetQuantities: { inventoryAdjustmentGroup: { id: "g1" }, userErrors: [] } } };
+  };
+
+  await assert.rejects(() => syncProductKey("ws1", KEY, mk(true), LOCATION, { db: store(), storeDomain: "s.myshopify.com", now: 1 }));
+  await syncProductKey("ws1", KEY, mk(false), LOCATION, { db: store(), storeDomain: "s.myshopify.com", now: 999_999 });
+
+  assert.equal(keys.length, 2);
+  assert.equal(keys[0], keys[1], "the retry of a failed write must reuse its key");
 });

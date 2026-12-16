@@ -7,7 +7,7 @@ import { FORBIDDEN_ITEM_FIELDS } from "./showroomPolicy";
 import {
   DEBOUNCE_MS, OPTION_NAMES, SHOPIFY_API_VERSION, SYNCABLE_DEVICE_TYPES,
   ShopifyProductPayload, backoffMs, batteryRange, buildProductPayload, describeGroup,
-  groupImage, groupKey, productKey, syncSkipReason, inventoryQuantitiesInput, isSyncable, keysToRecompute, normalize,
+  groupImage, groupKey, inventoryIdempotencyKey, productKey, syncSkipReason, inventoryQuantitiesInput, isSyncable, keysToRecompute, normalize,
   payloadHash, productHandle, productKeysToRecompute, shouldSkipSync, syncEnabled,
   variantPrice, variantSku,
 } from "./shopifyPolicy";
@@ -669,4 +669,90 @@ test("a real photo gets NO credit line — there is nobody to credit", () => {
 test("the grouping promise is on the product page, not only the variant", () => {
   const payload = buildProductPayload([stored()])!;
   assert.ok(payload.descriptionHtml.includes("not the exact one pictured"), payload.descriptionHtml);
+});
+
+/* ===================================================================== *
+ * THE IDEMPOTENCY KEY
+ * ===================================================================== */
+
+const intent = (over: Partial<Parameters<typeof inventoryIdempotencyKey>[0]> = {}) =>
+  inventoryIdempotencyKey({
+    storeDomain: "flipthattech.myshopify.com",
+    locationId: "gid://shopify/Location/83827884256",
+    rows: [
+      { inventoryItemId: "gid://shopify/InventoryItem/1", quantity: 2 },
+      { inventoryItemId: "gid://shopify/InventoryItem/2", quantity: 1 },
+    ],
+    ...over,
+  });
+
+test("THE SAME INTENT GIVES THE SAME KEY, so a retry is safe", () => {
+  // Shopify returns the ORIGINAL result for a key it has seen. A retried
+  // timeout must therefore carry the key of the thing it is retrying, or the
+  // directive protects nothing.
+  assert.equal(intent(), intent());
+});
+
+test("ROW ORDER DOES NOT CHANGE THE KEY", () => {
+  // The rows come out of a Map, and a different iteration order is not a
+  // different intention.
+  assert.equal(intent(), intent({
+    rows: [
+      { inventoryItemId: "gid://shopify/InventoryItem/2", quantity: 1 },
+      { inventoryItemId: "gid://shopify/InventoryItem/1", quantity: 2 },
+    ],
+  }));
+});
+
+test("ONE CHANGED QUANTITY GIVES A DIFFERENT KEY", () => {
+  // Otherwise Shopify replies with the remembered result and the real change
+  // is silently dropped — the "too stable" failure.
+  assert.notEqual(intent(), intent({
+    rows: [
+      { inventoryItemId: "gid://shopify/InventoryItem/1", quantity: 3 },
+      { inventoryItemId: "gid://shopify/InventoryItem/2", quantity: 1 },
+    ],
+  }));
+});
+
+test("a different item, location or store is a different key", () => {
+  assert.notEqual(intent(), intent({ locationId: "gid://shopify/Location/99" }));
+  assert.notEqual(intent(), intent({ storeDomain: "other.myshopify.com" }));
+  assert.notEqual(intent(), intent({
+    rows: [{ inventoryItemId: "gid://shopify/InventoryItem/9", quantity: 2 }],
+  }));
+});
+
+test("THE EPOCH MAKES A RETURN TO A PREVIOUS QUANTITY A NEW KEY", () => {
+  // The failure a digest of the quantities alone cannot see. A shop sells
+  // and restocks constantly: 2 in stock, one sells (1), one comes in (2).
+  // That third write has the SAME intent as the first, so it would reuse its
+  // key, and Shopify — still remembering it — would reply with the old
+  // result and write nothing. The site keeps saying 1 with two on the shelf.
+  assert.notEqual(intent({ epoch: 0 }), intent({ epoch: 1 }));
+  // And a retry, where no success was recorded, keeps the epoch and the key.
+  assert.equal(intent({ epoch: 3 }), intent({ epoch: 3 }));
+});
+
+test("the key fits Shopify's 255-character limit with room to spare", () => {
+  const key = intent();
+  assert.ok(key.length <= 255, `${key.length} characters`);
+  assert.match(key, /^ftt-inv-[0-9a-f]{64}$/);
+});
+
+test("a huge product's key is still one short string", () => {
+  // Forty variants is a lot of rows and must not become a 2KB key.
+  const rows = Array.from({ length: 40 }, (_, n) => ({
+    inventoryItemId: `gid://shopify/InventoryItem/${n}`, quantity: n,
+  }));
+  assert.ok(intent({ rows }).length <= 255);
+});
+
+test("quantities are normalised the same way the mutation input is", () => {
+  // -1 and 0 are both sent as 0, so they are the same intent and must not be
+  // two keys for one outcome.
+  assert.equal(
+    intent({ rows: [{ inventoryItemId: "a", quantity: 0 }] }),
+    intent({ rows: [{ inventoryItemId: "a", quantity: -1 }] }),
+  );
 });
