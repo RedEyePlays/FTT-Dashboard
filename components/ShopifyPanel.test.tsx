@@ -333,3 +333,59 @@ describe('a run that did nothing does not look like a run with nothing to do', (
     v.unmount();
   });
 });
+
+describe('products with no picture', () => {
+  const noop = async () => ({ products: 0, synced: 0, failed: 0 });
+  const result = {
+    products: 7, considered: 7, found: 5, attached: 9, resynced: 5, failed: 0,
+  };
+
+  it('SAYS NOTHING WHEN EVERY PRODUCT HAS ONE', () => {
+    const v = mount(<ShopifyPanel onSyncAll={noop} productsWithoutImage={0} />);
+    expect(v.text()).not.toMatch(/without an image/i);
+    expect(v.button('Find stock photos')).toBeUndefined();
+    v.unmount();
+  });
+
+  it('counts the products, and offers the fix', () => {
+    const v = mount(<ShopifyPanel onSyncAll={noop} productsWithoutImage={7} />);
+    expect(v.text()).toMatch(/7 products without an image/i);
+    expect(v.button('Find stock photos for 7 products')).toBeTruthy();
+    v.unmount();
+  });
+
+  it('one product is one product', () => {
+    const v = mount(<ShopifyPanel onSyncAll={noop} productsWithoutImage={1} />);
+    expect(v.text()).toMatch(/1 product without an image/i);
+    expect(v.text()).not.toMatch(/1 products/);
+    v.unmount();
+  });
+
+  it('THE BUTTON RUNS THE BACKFILL AND REPORTS WHAT IT DID', async () => {
+    const onBackfillPhotos = vi.fn(async () => result);
+    const v = mount(<ShopifyPanel onSyncAll={noop} productsWithoutImage={7}
+      onBackfillPhotos={onBackfillPhotos} />);
+    await act(async () => { click(v.button('Find stock photos')); });
+    expect(onBackfillPhotos).toHaveBeenCalledTimes(1);
+    expect(v.text()).toMatch(/Found 5 of 7/);
+    expect(v.text()).toMatch(/attached to 9 units/);
+    expect(v.text()).toMatch(/5 re-synced/);
+    v.unmount();
+  });
+
+  it('says how many are left when the press hit its ceiling', async () => {
+    const v = mount(<ShopifyPanel onSyncAll={noop} productsWithoutImage={30}
+      onBackfillPhotos={async () => ({ ...result, products: 30, considered: 20, found: 14 })} />);
+    await act(async () => { click(v.button('Find stock photos')); });
+    expect(v.text()).toMatch(/10 left — press again/);
+    v.unmount();
+  });
+
+  it('a failure is shown, not swallowed', async () => {
+    const v = mount(<ShopifyPanel onSyncAll={noop} productsWithoutImage={7}
+      onBackfillPhotos={async () => { throw new Error('Only the owner may do this.'); }} />);
+    await act(async () => { click(v.button('Find stock photos')); });
+    expect(v.text()).toMatch(/Only the owner may do this/);
+    v.unmount();
+  });
+});

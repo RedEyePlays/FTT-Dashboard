@@ -2,8 +2,12 @@ import { onCall, HttpsError, CallableRequest } from "firebase-functions/v2/https
 import { onDocumentWritten } from "firebase-functions/v2/firestore";
 import * as admin from "firebase-admin";
 import {
-  Candidate, CommonsLicence, canSearch, creditLine, modelCacheKey, pickBest, searchPhrase,
+  Candidate, CommonsLicence, REAR_WORDS, canSearch, creditLine, modelCacheKey, pickBest,
+  searchPhrase,
 } from "./commonsPolicy";
+import { brandModelOf } from "./deviceName";
+import { productKey } from "./shopifyPolicy";
+import { SHOPIFY_SECRETS, callShopify, shopifyLocationId, syncProductKey } from "./shopifySync";
 
 if (!admin.apps.length) admin.initializeApp();
 
@@ -100,6 +104,16 @@ export interface FoundPhoto {
   thumbUrl: string;
   credit: string;
   sourceUrl: string;
+  /**
+   * The Commons file this came from, e.g. "File:IPhone 15 Pro Blue.jpg".
+   *
+   * STORED SO A WRONG MATCH IS TRACEABLE. Commons search on a loose name can
+   * return the wrong handset — an iPhone 13 for "iPhone 13 mini" — and a
+   * wrong stock photo is still better than an empty listing only if somebody
+   * can see which file it is and replace it. The credit line names the
+   * author; this names the picture.
+   */
+  sourceTitle: string;
 }
 
 /**
@@ -127,10 +141,89 @@ async function cached(ws: string, key: string): Promise<CacheEntry | null> {
 }
 
 /**
+ * THE BRAND AND MODEL TO SEARCH ON, stored if recorded and read out of the
+ * item name if not.
+ *
+ * The same fix as #259 and #260, applied to the one feature that still had
+ * the old bug: this file read `after.brand` and `after.model` directly, and
+ * almost no record has them, so the automatic photo fetch skipped nearly
+ * every phone that came through the door. Eighteen Shopify drafts with no
+ * image is the visible end of it — `groupImage` had nothing to send because
+ * the units had no photos because the search never ran.
+ */
+export const photoIdentity = (item: Record<string, unknown>): { brand: string; model: string } | null =>
+  brandModelOf(item);
+
+/**
+ * Has anything this search depends on changed?
+ *
+ * FIRED ON A CHANGE TO WHAT WE ACTUALLY SEARCH ON, which since this change
+ * is usually the ITEM NAME rather than the brand field. The old comparison
+ * read the stored brand and model, both blank on most records — so editing
+ * "iPhone 13" to "iPhone 15 Pro" changed nothing it was watching and no new
+ * photo was ever fetched.
+ *
+ * The colour counts too, because it is part of the query now. Everything
+ * else — a price, a note, a grade — is not, and must not re-fire a lookup
+ * Commons has already answered.
+ *
+ * Exported for its tests: the trigger around it needs firebase-admin.
+ */
+export function photoSearchChanged(
+  before: Record<string, unknown> | undefined,
+  after: Record<string, unknown>,
+): boolean {
+  if (!before) return true;                               // a create
+  const was = photoIdentity(before);
+  const now = photoIdentity(after);
+  if (was?.brand !== now?.brand || was?.model !== now?.model) return true;
+  return String(before.color ?? "").trim() !== String(after.color ?? "").trim();
+}
+
+/**
+ * The Commons queries to try, in order: with the colour, then without.
+ *
+ * "Apple iPhone 15 Pro Blue back" is a better picture than "Apple iPhone 15
+ * Pro", and the plain query still finds the right handset in the wrong
+ * colour and from the front — which beats the nothing the listings had
+ * before this. Each step drops ONE constraint, most specific first.
+ *
+ * Exported so the ORDER is pinned: the other way round would match the plain
+ * query first and neither the colour nor the rear view would ever be used.
+ */
+export function photoQueries(brand: string, model: string, colour?: string): string[] {
+  const tint = (colour ?? "").trim();
+  const rear = REAR_WORDS[0];                             // "back"
+  return tint
+    ? [`${model} ${tint} ${rear}`, `${model} ${tint}`, `${model} ${rear}`, model]
+    : [`${model} ${rear}`, model];
+}
+
+/**
  * Find and store a stock photo for a model. Returns null when there is nothing
  * confidently matching and usable — which is a normal outcome, not an error.
+ *
+ * COLOUR FIRST, THEN WITHOUT IT. "Apple iPhone 15 Pro Blue" is a better
+ * picture than "Apple iPhone 15 Pro" when Commons has one, and when it does
+ * not the plain query still finds the right handset in the wrong colour —
+ * which is what the listing had before this, except it had nothing at all.
+ * Two lookups per model at worst, each cached under its own key so a colour
+ * result is never served for a different colour.
  */
 export async function findStockPhoto(
+  workspaceId: string,
+  brand: string,
+  model: string,
+  colour?: string,
+): Promise<FoundPhoto | null> {
+  for (const query of photoQueries(brand, model, colour)) {
+    const photo = await findStockPhotoFor(workspaceId, brand, query);
+    if (photo) return photo;
+  }
+  return null;
+}
+
+async function findStockPhotoFor(
   workspaceId: string,
   brand: string,
   model: string,
@@ -195,6 +288,7 @@ export async function findStockPhoto(
       thumbUrl,
       credit: creditLine(best.licence, best.title),
       sourceUrl: info.descriptionurl || `https://commons.wikimedia.org/wiki/${encodeURIComponent(best.title)}`,
+      sourceTitle: best.title,
     };
     await admin.firestore().doc(`user_data/${workspaceId}/deviceImageCache/${key}`)
       .set({ photo, at: Date.now() } as CacheEntry);
@@ -222,6 +316,7 @@ async function attach(ws: string, collection: string, itemId: string, photo: Fou
         kind: "stock",
         credit: photo.credit,
         sourceUrl: photo.sourceUrl,
+        sourceTitle: photo.sourceTitle,
         addedBy: "auto",
         addedAt: Date.now(),
       }],
@@ -264,20 +359,25 @@ export const autoDevicePhoto = onDocumentWritten(
     if (photos.length > 0) return;                        // already has one
     if (after.kind === "accessory") return;
 
-    const brand = String(after.brand ?? "").trim();
-    const model = String(after.model ?? "").trim();
-    if (!canSearch(brand, model)) return;
+    const id = photoIdentity(after);
+    if (!id || !canSearch(id.brand, id.model)) return;
 
-    // Only on create, or when the thing we search on actually changed.
-    const changed = !before
-      || String(before.brand ?? "").trim() !== brand
-      || String(before.model ?? "").trim() !== model;
-    if (!changed) return;
+    /*
+     * FIRED ON A CHANGE TO WHAT WE ACTUALLY SEARCH ON, which since this
+     * change is usually the ITEM NAME rather than the brand field.
+     *
+     * The old comparison read the stored brand and model, both blank on most
+     * records — so editing "iPhone 13" to "iPhone 15 Pro" changed nothing it
+     * was watching and no new photo was ever fetched. Comparing the EFFECTIVE
+     * identity means a name edit re-fires, and an edit to a price or a note
+     * still does not.
+     */
+    if (!photoSearchChanged(before, after)) return;
 
     const ws = event.params.ws as string;
-    if (recentlyTried(`${ws}|${modelCacheKey(brand, model)}`)) return;
+    if (recentlyTried(`${ws}|${modelCacheKey(id.brand, id.model)}`)) return;
 
-    const photo = await findStockPhoto(ws, brand, model);
+    const photo = await findStockPhoto(ws, id.brand, id.model, String(after.color ?? ""));
     if (photo) await attach(ws, "inventory", event.params.itemId as string, photo);
   }
 );
@@ -302,15 +402,193 @@ export const findDevicePhoto = onCall(
     }
 
     const itemId = String(request.data?.itemId ?? "").trim();
-    const brand = String(request.data?.brand ?? "").trim();
-    const model = String(request.data?.model ?? "").trim();
-    if (!itemId || !canSearch(brand, model)) {
-      return { found: false as const };
-    }
+    if (!itemId) return { found: false as const };
 
-    const photo = await findStockPhoto(ws, brand, model);
+    /*
+     * THE CALLER'S BRAND AND MODEL IF THEY SENT ONE, otherwise the record's.
+     *
+     * The button had the same blank-field problem as the trigger: the client
+     * sends `item.brand` and `item.model` straight through, so for most of
+     * the shelf it asked for a search on two empty strings and got "not
+     * found" with nothing to explain it. Reading the record here means the
+     * name is available to infer from.
+     */
+    const snap = await admin.firestore().doc(`user_data/${ws}/inventory/${itemId}`).get();
+    const stored = (snap.data() ?? {}) as Record<string, unknown>;
+    const asked = {
+      brand: String(request.data?.brand ?? "").trim(),
+      model: String(request.data?.model ?? "").trim(),
+    };
+    const id = (asked.brand && asked.model) ? asked : photoIdentity(stored);
+    if (!id || !canSearch(id.brand, id.model)) return { found: false as const };
+
+    const photo = await findStockPhoto(ws, id.brand, id.model, String(stored.color ?? ""));
     if (!photo) return { found: false as const };
     await attach(ws, "inventory", itemId, photo);
     return { found: true as const };
   }
 );
+
+/* ---------------- The one-time backfill ---------------- */
+
+/**
+ * "Find stock photos for the products that have none."
+ *
+ * WHY A BACKFILL IS NEEDED AT ALL. The trigger only ever fired on a create
+ * or on a change to what it searches on, and until now it searched on fields
+ * that are blank on most records — so it has never run for the stock already
+ * on the shelf. Fixing the trigger fixes tomorrow's devices. This is the only
+ * thing that fixes today's.
+ *
+ * ONCE PER PRODUCT, NOT ONCE PER UNIT. Eight hundred handsets are about a
+ * hundred and fifty models, and Commons does not want eight hundred searches
+ * for a hundred and fifty answers. Units are grouped by `productKey` — the
+ * same grouping the Shopify sync uses — one lookup is made per group, and
+ * the result is attached to every eligible unit in it.
+ *
+ * IT NEVER OVERWRITES A PHOTO. `attach` refuses when a unit already has one,
+ * inside a transaction, so a real photo somebody took while Commons was
+ * answering wins — and a group that already has pictures is not looked up at
+ * all.
+ *
+ * Owner-only, like every other privileged callable here: the role is read
+ * from Firestore by uid, never taken from the request.
+ */
+export const backfillStockPhotos = onCall(
+  { region: "us-central1", timeoutSeconds: 540, secrets: SHOPIFY_SECRETS },
+  async (request: CallableRequest<{ limit?: unknown }>) => {
+    const uid = request.auth?.uid;
+    if (!uid) throw new HttpsError("unauthenticated", "Sign in first.");
+    const userSnap = await admin.firestore().doc(`users/${uid}`).get();
+    const user = userSnap.data() as Record<string, unknown> | undefined;
+    const ws = String(user?.workspaceId ?? "");
+    if (!ws || user?.disabled === true) throw new HttpsError("permission-denied", "Not allowed.");
+    if (user?.role !== "owner") {
+      throw new HttpsError("permission-denied", "Only the owner can backfill stock photos.");
+    }
+
+    const snap = await admin.firestore().collection(`user_data/${ws}/inventory`).get();
+    const items = snap.docs.map(d => ({ id: d.id, ...d.data() } as Record<string, unknown>));
+    const plan = planPhotoBackfill(items);
+
+    // A CEILING ON ONE PRESS. 150 Commons lookups inside one callable is
+    // minutes of someone else's bandwidth; the button can be pressed again.
+    const cap = Math.max(1, Math.min(200, Number(request.data?.limit ?? 60) || 60));
+    const groups = plan.slice(0, cap);
+
+    let found = 0;
+    let attached = 0;
+    const failed: string[] = [];
+    const filled: string[] = [];
+
+    for (const group of groups) {
+      // The SAME throttle the trigger uses, so a backfill cannot stampede
+      // Commons past what one instance would already allow.
+      if (recentlyTried(`${ws}|${modelCacheKey(group.brand, group.model)}`)) continue;
+      let photo: FoundPhoto | null = null;
+      try {
+        photo = await findStockPhoto(ws, group.brand, group.model, group.colour);
+      } catch {
+        failed.push(group.key);
+        continue;
+      }
+      if (!photo) continue;
+      found++;
+      for (const itemId of group.itemIds) {
+        await attach(ws, "inventory", itemId, photo);
+        attached++;
+      }
+      filled.push(group.key);
+    }
+
+    // AND PUT THEM ON THE WEBSITE. A photo nobody can see is half a fix: the
+    // Shopify product was created without an image and only a re-sync
+    // attaches one. Skipped silently when the sync is off — this button is
+    // about photos, and refusing to find them because the storefront is
+    // disabled would be the wrong lever.
+    let resynced = 0;
+    for (const key of filled) {
+      try {
+        const outcome = await syncProductKey(ws, key, callShopify, shopifyLocationId());
+        if (outcome !== "skipped") resynced++;
+      } catch {
+        // The photos are attached either way; a sync failure is already
+        // recorded by the sync's own error path.
+      }
+    }
+
+    return {
+      products: plan.length,
+      considered: groups.length,
+      found,
+      attached,
+      resynced,
+      failed: failed.length,
+    };
+  }
+);
+
+export interface PhotoBackfillGroup {
+  /** The product key (brand|model), so the Shopify sync can be re-run for it. */
+  key: string;
+  brand: string;
+  model: string;
+  /** The commonest colour in the group, for the colour-first query. */
+  colour: string;
+  /** Eligible units in this group with NO photo at all. */
+  itemIds: string[];
+}
+
+/**
+ * Which products need a picture, and which units would get it.
+ *
+ * Pure, and exported, because the grouping is the part worth pinning: one
+ * lookup per product and never a unit that already has a photo.
+ *
+ * A GROUP IS SKIPPED ENTIRELY IF ANY UNIT IN IT HAS A PHOTO. That unit's
+ * picture is already what `groupImage` sends to Shopify, so the product is
+ * not missing an image and a lookup would buy nothing.
+ */
+export function planPhotoBackfill(items: Record<string, unknown>[]): PhotoBackfillGroup[] {
+  const groups = new Map<string, { brand: string; model: string; colours: string[]; need: string[]; has: boolean }>();
+  for (const item of items) {
+    const key = productKey(item);
+    if (!key) continue;                       // not a syncable phone or tablet
+    const id = photoIdentity(item);
+    if (!id || !canSearch(id.brand, id.model)) continue;
+    const g = groups.get(key) ?? { brand: id.brand, model: id.model, colours: [], need: [], has: false };
+    const photos = Array.isArray(item.photos) ? (item.photos as unknown[]) : [];
+    // ONE RULE, STATED ONCE: a product where any unit already has a photo is
+    // dropped below. So a unit that has one is not merely left out of `need`
+    // — nothing in its group is touched at all, which is what "never
+    // overwrite a unit that already has any photo" has to mean when the
+    // photo is attached per product.
+    if (photos.length > 0) {
+      g.has = true;
+    } else {
+      g.need.push(String(item.id ?? ""));
+      const colour = String(item.color ?? "").trim();
+      if (colour) g.colours.push(colour);
+    }
+    groups.set(key, g);
+  }
+
+  const out: PhotoBackfillGroup[] = [];
+  for (const [key, g] of groups) {
+    if (g.has || !g.need.length) continue;
+    out.push({ key, brand: g.brand, model: g.model, colour: commonest(g.colours), itemIds: g.need.filter(Boolean) });
+  }
+  return out.sort((a, b) => b.itemIds.length - a.itemIds.length);
+}
+
+/** The colour most units in the group are, so one lookup suits the most of them. */
+function commonest(values: string[]): string {
+  const counts = new Map<string, number>();
+  for (const v of values) counts.set(v, (counts.get(v) ?? 0) + 1);
+  let best = "";
+  let n = 0;
+  for (const [v, c] of [...counts].sort(([a], [b]) => a.localeCompare(b))) {
+    if (c > n) { best = v; n = c; }
+  }
+  return best;
+}

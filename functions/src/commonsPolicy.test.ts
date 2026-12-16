@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   Candidate, MIN_MATCH_CONFIDENCE, canSearch, creditLine, licenceAllowsCommercialUse,
-  matchConfidence, modelCacheKey, pickBest, plainArtist, searchPhrase,
+  isRearView, matchConfidence, modelCacheKey, pickBest, plainArtist, searchPhrase,
 } from "./commonsPolicy";
 
 // Two decisions, both of which must fail CLOSED: may we use this file, and is
@@ -160,4 +160,82 @@ test("THE CACHE IS KEYED ON THE MODEL, so two identical phones cost one fetch", 
   assert.equal(a, "apple-iphone-13-pro");
   // A different model is a different entry.
   assert.notEqual(a, modelCacheKey("Apple", "iPhone 13"));
+});
+
+// --- Rear views --------------------------------------------------------------
+//
+// A front view is a black rectangle that looks the same on every handset ever
+// made. The back carries the camera island, the finish and the colour, which
+// is what a buyer recognises scrolling a listing — so when Commons has one,
+// it wins.
+
+const ok = (title: string, extra: Partial<Candidate> = {}): Candidate =>
+  ({ title, licence: lic("CC BY 4.0"), width: 1200, ...extra } as Candidate);
+
+test("reads rear from the file title, the only place Commons says it", () => {
+  for (const title of [
+    "iPhone 15 Pro back.jpg", "iPhone 15 Pro rear view.jpg", "iPhone 15 Pro reverse.jpg",
+    "IPHONE 15 PRO BACK.JPG",
+  ]) {
+    assert.equal(isRearView(title), true, title);
+  }
+});
+
+test("does not read rear into a title that merely contains the letters", () => {
+  for (const title of [
+    "iPhone 15 Pro.jpg", "iPhone 15 Pro front.jpg", "iPhone 15 Pro backlight test.jpg",
+  ]) {
+    assert.equal(isRearView(title), false, title);
+  }
+});
+
+test("A REAR VIEW OUTRANKS A FRONT ONE", () => {
+  const best = pickBest("iPhone 15 Pro", [
+    ok("iPhone 15 Pro.jpg"),
+    ok("iPhone 15 Pro back.jpg"),
+  ]);
+  assert.equal(best?.title, "iPhone 15 Pro back.jpg");
+});
+
+test("order of arrival does not decide it", () => {
+  const best = pickBest("iPhone 15 Pro", [
+    ok("iPhone 15 Pro back.jpg"),
+    ok("iPhone 15 Pro.jpg"),
+  ]);
+  assert.equal(best?.title, "iPhone 15 Pro back.jpg");
+});
+
+test("saying which side it shows costs a title nothing", () => {
+  // "back" is in NOISE, so matchConfidence scores the rear title exactly as
+  // it scores the bare one. Preferring rear therefore never trades away
+  // match quality — it only breaks a tie the old code broke by arrival order.
+  assert.equal(matchConfidence("iPhone 15 Pro", "iPhone 15 Pro back.jpg"),
+    matchConfidence("iPhone 15 Pro", "iPhone 15 Pro.jpg"));
+  const best = pickBest("iPhone 15 Pro", [ok("iPhone 15 Pro.jpg"), ok("iPhone 15 Pro back.jpg")]);
+  assert.equal(best?.title, "iPhone 15 Pro back.jpg");
+});
+
+test("between two rear views the tighter title still wins", () => {
+  const best = pickBest("iPhone 15 Pro", [
+    ok("iPhone 15 Pro back in a case on a desk at dusk.jpg"),
+    ok("iPhone 15 Pro back.jpg"),
+  ]);
+  assert.equal(best?.title, "iPhone 15 Pro back.jpg");
+});
+
+test("RANKING NEVER LETS AN UNUSABLE FILE THROUGH", () => {
+  // Rear is a preference among candidates that already passed; it is not a
+  // way past the licence, the width or the match threshold.
+  const best = pickBest("iPhone 15 Pro", [
+    ok("iPhone 15 Pro back.jpg", { licence: lic("CC BY-NC 4.0") as Candidate["licence"] }),
+    ok("iPhone 15 Pro rear.jpg", { width: 120 }),
+    ok("Comparison of iPhone 15 Pro, 14 Pro, 13 Pro and 12 Pro reverse.jpg"),
+    ok("iPhone 15 Pro.jpg"),
+  ]);
+  assert.equal(best?.title, "iPhone 15 Pro.jpg");
+});
+
+test("no rear view at all is not a failure — the front one is still used", () => {
+  const best = pickBest("iPhone 15 Pro", [ok("iPhone 15 Pro.jpg")]);
+  assert.equal(best?.title, "iPhone 15 Pro.jpg");
 });

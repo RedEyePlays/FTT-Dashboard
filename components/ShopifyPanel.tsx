@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { AlertTriangle, CheckCircle2, Loader2, RefreshCw, ShoppingBag, Webhook } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Image as ImageIcon, Loader2, RefreshCw, ShoppingBag, Webhook } from 'lucide-react';
 import {
-  ShopifyRegisterResult, ShopifySyncAllResult, shopifyRegisterWebhooks, shopifySyncAll,
+  BackfillPhotosResult, ShopifyRegisterResult, ShopifySyncAllResult,
+  backfillStockPhotos, shopifyRegisterWebhooks, shopifySyncAll,
 } from '../services/shopifyFunctions';
 import { SKIP_LABEL, SKIP_ORDER, SkipBreakdown } from '../domain/shopifyEligibility';
 
@@ -75,13 +76,26 @@ export const ShopifyPanel: React.FC<{
    * already is; this panel should not grow its own copy of the shelf.
    */
   skips?: SkipBreakdown;
+  /**
+   * Products that would be listed with no picture at all.
+   *
+   * Every one of the first eighteen drafts had none, and nothing said so.
+   * A product with no image is a product nobody clicks.
+   */
+  productsWithoutImage?: number;
+  /** Injected in tests; the real one is services/shopifyFunctions.ts. */
+  onBackfillPhotos?: (limit?: number) => Promise<BackfillPhotosResult>;
 }> = ({
   meta, onSyncAll = shopifySyncAll, onRegisterWebhooks = shopifyRegisterWebhooks,
   ungradedCount = 0, onReviewUngraded, skips,
+  productsWithoutImage = 0, onBackfillPhotos = backfillStockPhotos,
 }) => {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<ShopifySyncAllResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoResult, setPhotoResult] = useState<BackfillPhotosResult | null>(null);
+  const [photoError, setPhotoError] = useState<string | null>(null);
   const [hookBusy, setHookBusy] = useState(false);
   const [hookResult, setHookResult] = useState<ShopifyRegisterResult | null>(null);
   const [hookError, setHookError] = useState<string | null>(null);
@@ -90,6 +104,19 @@ export const ShopifyPanel: React.FC<{
   // does not keep telling the owner not to publish while the Firestore
   // snapshot catches up.
   const ordersComeBack = !!meta?.webhooksRegisteredAt || !!hookResult;
+
+  const findPhotos = async () => {
+    setPhotoBusy(true);
+    setPhotoError(null);
+    setPhotoResult(null);
+    try {
+      setPhotoResult(await onBackfillPhotos());
+    } catch (e) {
+      setPhotoError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPhotoBusy(false);
+    }
+  };
 
   const register = async () => {
     setHookBusy(true);
@@ -287,6 +314,38 @@ export const ShopifyPanel: React.FC<{
           <p className="mt-1.5 text-xs text-slate-400">
             Laptops, desktop PCs, accessories and sold stock are not counted — they are never synced.
           </p>
+        </div>
+      )}
+
+      {/* NO PICTURE — next to the skip breakdown, because it is the same
+          kind of fact: a product that technically goes up and does nothing
+          for anybody. */}
+      {productsWithoutImage > 0 && (
+        <div className="rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-2 text-sm space-y-2">
+          <p className="text-slate-800 dark:text-slate-100">
+            <b>{productsWithoutImage} product{productsWithoutImage === 1 ? '' : 's'} without an image.</b>
+            {' '}Stock photos come from Wikimedia, once per model — a real photo you take always wins.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <button onClick={() => void findPhotos()} disabled={photoBusy}
+              className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium bg-slate-700 hover:bg-slate-800 disabled:opacity-40 text-white">
+              {photoBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <ImageIcon className="w-4 h-4" />}
+              {photoBusy
+                ? 'Searching…'
+                : `Find stock photos for ${productsWithoutImage} product${productsWithoutImage === 1 ? '' : 's'} without one`}
+            </button>
+            {photoResult && (
+              <span className="text-sm text-slate-600 dark:text-slate-300">
+                Found {photoResult.found} of {photoResult.considered}, attached to {photoResult.attached} unit
+                {photoResult.attached === 1 ? '' : 's'}
+                {photoResult.resynced ? `, ${photoResult.resynced} re-synced` : ''}.
+                {photoResult.products > photoResult.considered
+                  ? ` ${photoResult.products - photoResult.considered} left — press again.`
+                  : ''}
+              </span>
+            )}
+            {photoError && <span className="text-sm text-rose-600 dark:text-rose-400">{photoError}</span>}
+          </div>
         </div>
       )}
 

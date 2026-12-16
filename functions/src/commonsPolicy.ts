@@ -176,6 +176,34 @@ export interface Candidate {
 export const MIN_SOURCE_WIDTH = 500;
 
 /**
+ * Words that mean "this is the side of the phone with the camera on it".
+ *
+ * A REAR VIEW IS THE ONE THAT SELLS. A front view is a rectangle of black
+ * glass that looks the same on every handset ever made; the back carries the
+ * camera island, the finish and the colour, which is what a buyer is actually
+ * recognising when they scroll a listing.
+ *
+ * Commons says so in the file title and nowhere else machine-readable, so
+ * the title is what we read.
+ */
+export const REAR_WORDS = ['back', 'rear', 'reverse'];
+
+/**
+ * Does this file title claim to be a rear view?
+ *
+ * Deliberately NOT on `tokens()`: "back", "front", "side" and "view" are in
+ * NOISE, so that a title saying which side it shows is not penalised for
+ * saying it. That is the right call for matching and the wrong one here, so
+ * this reads the words before they are thrown away. One happy consequence:
+ * since matchConfidence never sees "back", a rear title scores exactly what
+ * the bare title scores, and preferring it costs nothing in match quality.
+ */
+export function isRearView(fileTitle: string): boolean {
+  const words = new Set(normalizeModel(fileTitle).split(' '));
+  return REAR_WORDS.some(w => words.has(w));
+}
+
+/**
  * The best candidate, or null.
  *
  * Null is a perfectly good answer and the caller treats it as one: no photo
@@ -184,13 +212,24 @@ export const MIN_SOURCE_WIDTH = 500;
  */
 export function pickBest(model: string, candidates: Candidate[]): Candidate | null {
   let best: Candidate | null = null;
+  let bestRear = false;
   let bestScore = 0;
   for (const c of candidates) {
     if ((c.width ?? 0) < MIN_SOURCE_WIDTH) continue;
     if (!licenceAllowsCommercialUse(c.licence)) continue;
     const score = matchConfidence(model, c.title);
     if (score < MIN_MATCH_CONFIDENCE) continue;
-    if (score > bestScore) { best = c; bestScore = score; }
+
+    // A REAR VIEW OUTRANKS A TIGHTER FRONT ONE. Ordering is (rear, score),
+    // not score with a bonus added: a bonus big enough to beat a pristine
+    // front title would also drag a loose rear title past the threshold,
+    // and a bonus small enough to be safe would never win anything. The
+    // threshold above still rejects a bad match, rear or not.
+    const rear = isRearView(c.title);
+    const better = best === null
+      || (rear && !bestRear)
+      || (rear === bestRear && score > bestScore);
+    if (better) { best = c; bestRear = rear; bestScore = score; }
   }
   return best;
 }

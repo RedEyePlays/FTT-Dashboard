@@ -183,3 +183,31 @@ export function describeSkips(breakdown: SkipBreakdown): string {
     .map(r => `${breakdown.counts[r]} ${SKIP_LABEL[r]}`)
     .join(' · ');
 }
+
+/**
+ * HOW MANY PRODUCTS WOULD GO UP WITHOUT A PICTURE.
+ *
+ * All eighteen Shopify drafts had no image, and nothing in the app said so:
+ * the automatic Wikimedia fetch had the same blank-brand bug the sync did,
+ * so it skipped nearly every phone, so the units had no photos, so
+ * `groupImage` had nothing to send. A product with no picture is a product
+ * nobody clicks.
+ *
+ * COUNTED PER PRODUCT, not per unit, because that is what a shopper sees —
+ * and because one real photo on one unit of a model is a picture for the
+ * whole product. A group with any photo at all is not missing an image.
+ */
+export const productsWithoutImage = (inventory: InventoryItem[]): number => {
+  const groups = new Map<string, boolean>();
+  for (const item of inventory) {
+    if (shopifySkipReason(item) !== null) continue;        // not listed anyway
+    const id = brandModelOf(item);
+    if (!id) continue;
+    const key = `${id.brand}|${id.model}`.toLowerCase();
+    const has = (item.photos?.length ?? 0) > 0;
+    groups.set(key, (groups.get(key) ?? false) || has);
+  }
+  let missing = 0;
+  for (const has of groups.values()) if (!has) missing++;
+  return missing;
+};

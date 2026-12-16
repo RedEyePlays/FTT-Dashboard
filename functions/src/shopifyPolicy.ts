@@ -1,3 +1,4 @@
+import * as crypto from "crypto";
 import { SaleGrade, conditionWords, effectiveDeviceType, saleGrade } from "./showroomPolicy";
 import { InferredDevice, brandModelOf } from "./deviceName";
 
@@ -682,6 +683,74 @@ export interface QuantityInput {
  * Written as a function so that requirement is in one place and tested,
  * rather than being a property of a string literal somewhere in a template.
  */
+/* ---------------- The idempotency key ---------------- */
+
+/**
+ * THE KEY `inventorySetQuantities` NOW REQUIRES, AND WHY IT IS SHAPED LIKE
+ * THIS.
+ *
+ * Since API 2026-04 the mutation refuses to run without an `@idempotent`
+ * directive. We pinned 2026-10 and never sent one, so every stock write came
+ * back "The @idempotent directive is required for this mutation but was not
+ * provided" — the products were created by `productSet` and then sat at zero,
+ * eighteen drafts advertising nothing.
+ *
+ * A KEY IS A NAME FOR AN INTENDED RESULT, NOT FOR AN ATTEMPT. Shopify
+ * remembers a key and, on seeing it again, RETURNS THE ORIGINAL RESULT
+ * INSTEAD OF ACTING. That cuts both ways and both ways are failures:
+ *
+ *   • a key that changes per attempt (Date.now(), a fresh UUID) makes a
+ *     retried timeout apply twice. Harmless for an absolute set, and it
+ *     defeats the entire point of the directive;
+ *   • a key that is too stable — per product, say — means a real change is
+ *     silently dropped and the website keeps the old count.
+ *
+ * So the key is a digest of exactly what the call is trying to achieve: the
+ * store, the location, and every inventory item with its quantity, sorted so
+ * the order rows arrive in cannot change it. The same intent retried reuses
+ * the key and is safe; a different count is a different key.
+ *
+ * THE `epoch` IS THE PART THE OBVIOUS DESIGN MISSES. A digest of the
+ * quantities alone is stable not just across retries but across TIME, and a
+ * shop sells and restocks the same model constantly: 2 in stock, one sells
+ * (1), one comes in (2). That third write has the same intent as the first,
+ * so it reuses its key, and Shopify — still remembering it — replies with
+ * the old result and writes nothing. The site stays at 1 with two on the
+ * shelf. `epoch` advances on every successful push for the product, so
+ * returning to a previous quantity is a new key, while a RETRY (where no
+ * success was recorded) keeps the old one. Shopify's own guidance is the
+ * same rule in words: reuse after a failure, regenerate after a success.
+ *
+ * It can never produce the same key with different parameters, which is what
+ * IDEMPOTENCY_KEY_PARAMETER_MISMATCH rejects: the parameters ARE the key.
+ *
+ * SHA-256 rather than this file's `payloadHash` djb2: that one is a change
+ * detector where a collision costs a skipped sync, and this is an identity
+ * where a collision costs a dropped stock write. 72 characters, comfortably
+ * inside Shopify's 255-character maximum.
+ */
+export interface InventoryWriteIntent {
+  storeDomain: string;
+  locationId: string;
+  rows: { inventoryItemId: string; quantity: number }[];
+  /** How many times this product has been pushed successfully before now. */
+  epoch?: number;
+}
+
+export function inventoryIdempotencyKey(intent: InventoryWriteIntent): string {
+  const rows = [...intent.rows]
+    .map(r => `${r.inventoryItemId}=${Math.max(0, Math.round(r.quantity))}`)
+    .sort()
+    .join(",");
+  const material = [
+    intent.storeDomain.trim().toLowerCase(),
+    intent.locationId.trim(),
+    String(intent.epoch ?? 0),
+    rows,
+  ].join("|");
+  return `ftt-inv-${crypto.createHash("sha256").update(material).digest("hex")}`;
+}
+
 export function inventoryQuantitiesInput(
   rows: { inventoryItemId: string; quantity: number }[],
   locationId: string,

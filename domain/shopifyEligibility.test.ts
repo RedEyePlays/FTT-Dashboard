@@ -2,7 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { InventoryItem } from '../types';
 import {
   SKIP_FIX, SKIP_LABEL, SKIP_ORDER, SkipReason,
-  describeSkips, isShopifyListable, shopifySkipBreakdown, shopifySkipReason,
+  describeSkips, isShopifyListable, productsWithoutImage, shopifySkipBreakdown,
+  shopifySkipReason,
 } from './shopifyEligibility';
 import fixtures from './deviceName.fixtures.json';
 
@@ -211,5 +212,56 @@ describe('SOLD STOCK IS NOT A UNIT WAITING TO GO UP', () => {
     const b = shopifySkipBreakdown(shelf);
     const skipped = Object.values(b.counts).reduce((s, n) => s + (n ?? 0), 0);
     expect(b.listed + skipped).toBe(b.candidates);
+  });
+});
+
+describe('products with no picture', () => {
+  const dev = (p: Record<string, unknown>) => ({
+    kind: 'device', item: 'iPhone 13', storage: '128GB', color: 'Blue',
+    condition: 'Good', targetSalePrice: 650, deviceStatus: 'ready', ...p,
+  } as unknown as InventoryItem);
+
+  it('COUNTS PRODUCTS, NOT UNITS — a shopper sees one listing', () => {
+    expect(productsWithoutImage([
+      dev({ id: 'a' }), dev({ id: 'b' }), dev({ id: 'c' }),
+    ])).toBe(1);
+  });
+
+  it('one photo on one unit is a picture for the whole product', () => {
+    expect(productsWithoutImage([
+      dev({ id: 'a', photos: [{ kind: 'stock', url: 'u' }] }),
+      dev({ id: 'b' }),
+    ])).toBe(0);
+  });
+
+  it('counts each model that has nothing', () => {
+    expect(productsWithoutImage([
+      dev({ id: 'a', item: 'iPhone 13' }),
+      dev({ id: 'b', item: 'iPhone 15 Pro' }),
+      dev({ id: 'c', item: 'Galaxy S23' }),
+    ])).toBe(3);
+  });
+
+  it('DOES NOT COUNT WHAT IS NOT GOING UP ANYWAY', () => {
+    // A picture for a device the sync skips fixes no listing.
+    expect(productsWithoutImage([
+      dev({ id: 'a', deviceStatus: 'pending_repair' }),
+      dev({ id: 'b', condition: '' }),
+      dev({ id: 'c', soldDate: '2026-01-01' }),
+      dev({ id: 'd', targetSalePrice: 0 }),
+    ])).toBe(0);
+  });
+
+  it('groups by the inferred identity, like the sync does', () => {
+    // Blank brand/model, name variants: one product, counted once.
+    expect(productsWithoutImage([
+      dev({ id: 'a', item: 'iPhone 13' }),
+      dev({ id: 'b', item: 'iPhone 13 Unlocked' }),
+      dev({ id: 'c', item: 'Apple iPhone 13' }),
+    ])).toBe(1);
+  });
+
+  it('an empty shelf is not a problem to report', () => {
+    expect(productsWithoutImage([])).toBe(0);
   });
 });

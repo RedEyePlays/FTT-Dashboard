@@ -932,6 +932,14 @@ export interface DevicePhoto {
   credit?: string;
   /** The Commons file page, so the licence can be checked later. */
   sourceUrl?: string;
+  /**
+   * The Commons file's title, e.g. "File:IPhone 15 Pro Blue.jpg".
+   *
+   * A stock photo is matched by searching a model name, and a loose name can
+   * return the wrong handset. This makes a bad match visible and replaceable
+   * rather than a mystery. Absent on every photo attached before it existed.
+   */
+  sourceTitle?: string;
   addedBy: string;
   addedAt: number;
 }
