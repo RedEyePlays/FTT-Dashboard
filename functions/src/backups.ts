@@ -36,6 +36,13 @@ const COLLECTIONS = [
   // skipped it would lose the only record that a sale and a website order
   // raced — which is exactly the thing somebody goes looking for afterwards.
   "shopifyOrderAlerts",
+  // Cash carried between the two stores (domain/interStore.ts). Added here at
+  // the same time as in services/firestoreDb.ts, per the warning above. The
+  // POSITION is derived from the settlements and needs no backup; this is the
+  // record that somebody physically moved the money, which nothing can
+  // recompute — losing it would make a settled position look unsettled for
+  // ever.
+  "interStoreTransfers",
 ] as const;
 
 const HOUR_MS = 3_600_000;

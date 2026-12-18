@@ -1532,6 +1532,37 @@ export interface CashDrawerEntry {
   adjustment?: 'closeRemoval' | 'floatCorrection';
 }
 
+/**
+ * CASH PHYSICALLY CARRIED FROM ONE STORE TO THE OTHER.
+ *
+ * The POSITION between the stores is derived, never stored (see
+ * domain/interStore.ts): accepting a store-funded drop-off empties one till
+ * and settling it fills another, and the gap between them is a fact about the
+ * settlements, recomputed every time it is read so it cannot drift.
+ *
+ * THIS IS THE OPPOSITE — AN EVENT, which nothing can derive. Somebody took
+ * notes out of the Brampton drawer and put them in the Mississauga drawer. It
+ * is stored because it happened, it is stamped with who recorded it because
+ * cash moved, and it is never written automatically: a derivation that
+ * adjusts a drawer on its own is how a cash count stops being evidence.
+ *
+ * The two drawer entries themselves are ordinary cash-out and cash-in
+ * movements on the two days' drawers, exactly as any other movement — this
+ * record is what says the two halves are one journey.
+ */
+export interface InterStoreTransfer {
+  id: string;
+  date: string;              // YYYY-MM-DD the cash actually moved
+  fromLocationId: string;    // the store that was holding it
+  toLocationId: string;      // the store it belongs to
+  amount: number;            // always positive — the direction is the two ids
+  note?: string;
+  // Who recorded it, stamped from the authenticated user, never client-supplied.
+  recordedBy?: string;
+  recordedByEmail?: string;
+  recordedAt?: number;
+}
+
 // A saved cash-drawer record — ONE PER STORE PER CALENDAR DAY. It can
 // be in two states: OPEN (a starting float was set and/or movements logged, but
 // not yet counted) or RECONCILED (counted + closed at end of day). `openedAt`

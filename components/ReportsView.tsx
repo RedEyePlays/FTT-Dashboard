@@ -1,11 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import { Wallet, Receipt, Download, Save, AlertTriangle, CheckCircle2, Plus, Trash2, Scale, FileArchive, Truck, DoorOpen, History, LockOpen, Banknote, Pencil, Repeat, SkipForward, ClipboardList, Search } from 'lucide-react';
-import { SalesTransaction, CashReconciliation, CashDrawerEntry, InventoryItem, PayPeriodPaid, Settlement, DeviceBuyer, Repair, Customer, AuditEntry, ActivityEntry, TimeEntry, AppUser, Expense, RecurringExpense, ExpensePaymentMethod, RecurringFrequency, RecurringAmountMode, StaffBonus, Location, COMPANY_LOCATION_ID } from '../types';
+import { SalesTransaction, CashReconciliation, CashDrawerEntry, DropOff, InterStoreTransfer, InventoryItem, PayPeriodPaid, Settlement, DeviceBuyer, Repair, Customer, AuditEntry, ActivityEntry, TimeEntry, AppUser, Expense, RecurringExpense, ExpensePaymentMethod, RecurringFrequency, RecurringAmountMode, StaffBonus, Location, COMPANY_LOCATION_ID } from '../types';
 import {
   ExpenseCategory, duePeriodsFor, DuePeriod, isVariableRecurring, lastAmountsForRecurring,
   visibleExpensesFor, canMutateExpense,
 } from '../domain/expenses';
 import { useEscapeKey } from '../hooks/useEscapeKey';
+import { InterStoreCashPanel } from './InterStoreCashPanel';
+import { interStorePositions } from '../domain/interStore';
 import {
   expectedCashForDate, expectedEndingCash, sumDrawerEntries, reconcileCash, recomputedVariance, taxRemittance, taxReportCsvRows, TaxGrouping,
   profitAndLoss, profitLossCsvRows, settlementHistory, yearEndSummary, yearEndCsvRows, ProfitLossInput, ReconciliationInput,
@@ -71,6 +73,20 @@ interface Props {
   // paid hours in the Day History figures.
   paidBreakRule?: PaidBreakRule;
   settlements: Settlement[];
+  /**
+   * The drop-offs those settlements reference.
+   *
+   * Only ever used to say WHERE EACH FEE WAS EARNED — a fee belongs to the
+   * store that took the device in and fronted the cash, not to the till the
+   * buyer happened to settle at (domain/dropoffs.ts's settlementFeeByStore).
+   * Optional: without them a store's fee income falls back to the collecting
+   * store, which is what it was before.
+   */
+  dropOffs?: DropOff[];
+  /** Cash already carried between the stores (domain/interStore.ts). */
+  interStoreTransfers?: InterStoreTransfer[];
+  /** Owner only — see firestore.rules' interStoreTransfers block. */
+  onRecordInterStoreTransfer?: (t: Omit<InterStoreTransfer, 'id'>) => Promise<void> | void;
   deviceBuyers: DeviceBuyer[];
   expenses: Expense[];
   expenseCategories: ExpenseCategory[];
@@ -176,7 +192,7 @@ const tabAllowed = (id: TabId, perms: { canReconcile: boolean; canViewProfit: bo
 };
 
 export const ReportsView: React.FC<Props> = ({
-  salesTransactions, cashReconciliations, storeDrawers, storeLabel, cashSalesFor, inventory, payPeriods, staffBonuses = [], booksStartDate, paidBreakRule = [], settlements, deviceBuyers, onSaveReconciliation,
+  salesTransactions, cashReconciliations, storeDrawers, storeLabel, cashSalesFor, inventory, payPeriods, staffBonuses = [], booksStartDate, paidBreakRule = [], settlements, dropOffs, interStoreTransfers = [], onRecordInterStoreTransfer, deviceBuyers, onSaveReconciliation,
   repairs, customers, auditLogs, activity, timeEntries, users, expenses, expenseCategories,
   recurringExpenses, canAddExpense, canViewAllExpenses, currentUserId, canReconcile, canViewProfit,
   canViewDetailedProfit = false,
@@ -227,8 +243,21 @@ export const ReportsView: React.FC<Props> = ({
    */
   const defaultLocationId = useMemo(() => defaultStoreId(locations), [locations]);
   const scopeCtx = useMemo(
-    () => ({ locations, timeEntries, paidBreakRule }),
-    [locations, timeEntries, paidBreakRule],
+    () => ({ locations, timeEntries, paidBreakRule, dropOffs }),
+    [locations, timeEntries, paidBreakRule, dropOffs],
+  );
+  /**
+   * ONE SHOP HOLDING THE OTHER'S CASH — derived, never stored.
+   *
+   * UNSCOPED ON PURPOSE, like the unreconciled-cash flag: a position is a
+   * fact about BOTH shops, and the one person who can act on it is looking at
+   * whichever store they happen to have selected. Hiding the other half of it
+   * behind a filter is how it stays unnoticed.
+   */
+  const interStorePositionList = useMemo(
+    () => interStorePositions(settlements, new Map((dropOffs || []).map(d => [d.id, d])),
+      defaultLocationId, interStoreTransfers),
+    [settlements, dropOffs, defaultLocationId, interStoreTransfers],
   );
   const plInput = useMemo(
     () => scopeProfitLossInput(fullPlInput, reportScope, scopeCtx),
@@ -271,7 +300,13 @@ export const ReportsView: React.FC<Props> = ({
           expenses={expenses} staffBonuses={staffBonuses} canViewDetailedProfit={canViewDetailedProfit}
         />
       )}
-      {tab === 'cash' && tabAllowed('cash', perms) && <CashReconTab salesTransactions={salesTransactions} cashReconciliations={drawers} storeLabel={storeLabel} cashSalesFor={cashSalesOn} onSave={onSaveReconciliation} />}
+      {tab === 'cash' && tabAllowed('cash', perms) && (
+        <div className="space-y-4">
+          <InterStoreCashPanel positions={interStorePositionList} locations={locations}
+            canRecord={!!onRecordInterStoreTransfer} onRecordTransfer={onRecordInterStoreTransfer} />
+          <CashReconTab salesTransactions={salesTransactions} cashReconciliations={drawers} storeLabel={storeLabel} cashSalesFor={cashSalesOn} onSave={onSaveReconciliation} />
+        </div>
+      )}
       {tab === 'tax' && tabAllowed('tax', perms) && <TaxReportTab salesTransactions={salesTransactions} booksStartDate={booksStartDate} />}
       {tab === 'pnl' && tabAllowed('pnl', perms) && <ProfitLossTab plInput={plInput} repairs={repairs} showExpenseCategories={canViewAllExpenses} scope={reportScope} locations={locations} />}
       {tab === 'expenses' && tabAllowed('expenses', perms) && (

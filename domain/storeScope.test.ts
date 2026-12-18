@@ -1,14 +1,16 @@
 import { describe, it, expect } from 'vitest';
 import {
-  AppUser, CashReconciliation, COMPANY_LOCATION_ID, Expense, InventoryItem, Location,
+  AppUser, CashReconciliation, COMPANY_LOCATION_ID, DropOff, Expense, InventoryItem, Location,
   PayPeriodPaid, Repair, SalesTransaction, Settlement, StaffBonus, TimeEntry,
 } from '../types';
 import { profitAndLoss, ProfitLossInput } from './reports';
 import { DEFAULT_EXPENSE_CATEGORIES } from './expenses';
 import { computeAnalytics, presetRange } from './analytics';
+import { dashboardPeriods } from './dashboardPeriods';
 import {
   ALL_STORES_CAVEAT, ALL_STORES_LABEL, ALL_STORES_SCOPE, EXPENSE_STORE_REQUIRED, SCOPE_CAVEAT,
   canUseScope, companyExpenses, expenseNeedsStore, expenseScopeOptions, inTransitNote,
+  scopeSettlementFeeShares,
   inTransitValue, isAllStores, recordStore, resolveScope, saleStore, scopeAnalyticsInput,
   scopeBonuses, scopeCaveat, scopeExpenses, scopeHeading, scopeLabel, scopePayPeriods,
   scopeProfitLossInput, indexInventory, untaggedExpenses, visibleScopesFor,
@@ -624,5 +626,164 @@ describe('inventoryAtStore — the grid’s filter', () => {
     expect(inventoryAtStore(rows, ALL_STORES_SCOPE, BRAMPTON)).toHaveLength(2);
     // The same answer scopeInventory gives, which is the one the books use.
     expect(scopeInventory(rows, BRAMPTON, BRAMPTON, new Set()).map(i => i.id)).toEqual(['v1']);
+  });
+});
+
+/* ======================================================================== *
+ * STAGE 10: A FEE IS EARNED WHERE THE DEVICE CAME IN
+ *
+ * The buyer drops devices at both shops and almost always settles at
+ * Brampton. Booking the fees to the collecting till — stage 7's rule — meant
+ * Mississauga earned nothing on devices it took in and financed, and
+ * Brampton's P&L was flattered by exactly that amount. These run the whole
+ * way through `scopeProfitLossInput` into `profitAndLoss`, because the split
+ * being right in `domain/dropoffs.ts` is worth nothing if the scoped input
+ * does not carry it.
+ * ======================================================================== */
+
+describe('a settlement collected at one shop for devices taken in at both', () => {
+  const drops: DropOff[] = [
+    { id: 'd1', buyerId: 'r1', item: 'A', imei: '', sellerName: '', sellerContact: '', purchasePrice: 300, paidBy: 'store', dropOffFee: 20,
+      dateDropped: '2026-07-01', status: 'accepted', notes: '', locationId: BRAMPTON },
+    { id: 'd2', buyerId: 'r1', item: 'B', imei: '', sellerName: '', sellerContact: '', purchasePrice: 200, paidBy: 'store', dropOffFee: 15,
+      dateDropped: '2026-07-01', status: 'accepted', notes: '', locationId: BRAMPTON },
+    { id: 'd3', buyerId: 'r1', item: 'C', imei: '', sellerName: '', sellerContact: '', purchasePrice: 250, paidBy: 'store', dropOffFee: 25,
+      dateDropped: '2026-07-01', status: 'accepted', notes: '', locationId: MISSY },
+  ];
+  const mixed = settle({
+    id: 's1', date: '2026-07-05', locationId: BRAMPTON,
+    dropOffIds: ['d1', 'd2', 'd3'], totalFees: 60,
+  });
+  const input: ProfitLossInput = {
+    transactions: [], inventory: [], payPeriods: [], cashReconciliations: [],
+    settlements: [mixed], expenses: [], expenseCategories: DEFAULT_EXPENSE_CATEGORIES,
+  };
+  const withDrops = { locations: locs, now: NOW, dropOffs: drops };
+  const feeFor = (scope: string) =>
+    profitAndLoss(scopeProfitLossInput(input, scope, withDrops), '2026-07-01', '2026-07-31')
+      .deviceBuyerFeeIncome;
+
+  it('BOOKS EACH FEE TO THE SHOP THAT TOOK THE DEVICE IN', () => {
+    expect(feeFor(BRAMPTON)).toBe(35);
+    expect(feeFor(MISSY)).toBe(25);
+  });
+
+  it('AND THE COMPANY FIGURE IS UNTOUCHED — the shops add up to it', () => {
+    const combined = profitAndLoss(input, '2026-07-01', '2026-07-31').deviceBuyerFeeIncome;
+    expect(combined).toBe(60);
+    expect(feeFor(BRAMPTON) + feeFor(MISSY)).toBe(combined);
+  });
+
+  it('the settlements TAB still lists the run where it was collected', () => {
+    // Two questions, two answers: which runs happened here, and what did we
+    // earn here. Only the second one changed.
+    expect(scopeProfitLossInput(input, BRAMPTON, withDrops).settlements.map(s => s.id)).toEqual(['s1']);
+    expect(scopeProfitLossInput(input, MISSY, withDrops).settlements).toEqual([]);
+  });
+
+  it('WITHOUT THE DROP-OFFS it falls back to the collecting till, as before', () => {
+    // A caller that has not been given them under-reports nothing and
+    // invents nothing — it is exactly the old behaviour.
+    const blind = (scope: string) =>
+      profitAndLoss(scopeProfitLossInput(input, scope, ctx), '2026-07-01', '2026-07-31')
+        .deviceBuyerFeeIncome;
+    expect(blind(BRAMPTON)).toBe(60);
+    expect(blind(MISSY)).toBe(0);
+    expect(blind(BRAMPTON) + blind(MISSY)).toBe(60);
+  });
+
+  it('an adjusted line is split at the fee actually charged', () => {
+    const adjusted: ProfitLossInput = {
+      ...input,
+      settlements: [{ ...mixed, totalFees: 48.5,
+        lineAdjustments: [{ dropOffId: 'd3', originalFee: 25, adjustedFee: 13.5 }] }],
+    };
+    const fee = (scope: string) =>
+      profitAndLoss(scopeProfitLossInput(adjusted, scope, withDrops), '2026-07-01', '2026-07-31')
+        .deviceBuyerFeeIncome;
+    expect(fee(BRAMPTON)).toBe(35);
+    expect(fee(MISSY)).toBe(13.5);
+    expect(fee(BRAMPTON) + fee(MISSY)).toBe(48.5);
+  });
+
+  it('THE ANALYTICS TILES SPLIT IT THE SAME WAY', () => {
+    // Four surfaces report fee income — the P&L, the analytics tiles, the
+    // daily history chart and the dashboard cards. Each one is wired
+    // separately, so each one is pinned separately: a figure that is right in
+    // three places and wrong in the fourth is worse than one that is wrong
+    // everywhere, because nobody knows which to believe.
+    const tile = (scope: string) => computeAnalytics(
+      presetRange('month', new Date('2026-07-15').getTime()),
+      scopeAnalyticsInput(
+        { salesTransactions: [], repairs: [], inventory: [], customers: [],
+          auditLogs: [], activity: [], settlements: [mixed] },
+        scope, withDrops,
+      ),
+      new Date('2026-07-15').getTime(),
+    ).deviceBuyerFeeIncome;
+    expect(tile(BRAMPTON)).toBe(35);
+    expect(tile(MISSY)).toBe(25);
+  });
+
+  it('AND THE DAILY HISTORY AGREES WITH THE TILE ABOVE IT', () => {
+    const at = (scope: string) => computeAnalytics(
+      presetRange('month', new Date('2026-07-15').getTime()),
+      scopeAnalyticsInput(
+        { salesTransactions: [], repairs: [], inventory: [], customers: [],
+          auditLogs: [], activity: [], settlements: [mixed] },
+        scope, withDrops,
+      ),
+      new Date('2026-07-15').getTime(),
+    );
+    for (const [scope, want] of [[BRAMPTON, 35], [MISSY, 25]] as const) {
+      const a = at(scope);
+      const day = a.revenueSeries.find(d => d.date === '07-05');
+      expect(day?.profit).toBe(want);
+      expect(a.deviceBuyerFeeIncome).toBe(want);
+    }
+  });
+
+  it('and the CATEGORY COUNT follows the money, not the calendar', () => {
+    // "Device Buyer Fees — 2 settlements" beside a figure only one of them
+    // contributed to is how somebody stops trusting the screen.
+    const bramOnlyRun = settle({ id: 's-other', date: '2026-07-06',
+      locationId: BRAMPTON, dropOffIds: ['d1'], totalFees: 20 });
+    const cat = (scope: string) => computeAnalytics(
+      presetRange('month', new Date('2026-07-15').getTime()),
+      scopeAnalyticsInput(
+        { salesTransactions: [], repairs: [], inventory: [], customers: [],
+          auditLogs: [], activity: [], settlements: [mixed, bramOnlyRun] },
+        scope, withDrops,
+      ),
+      new Date('2026-07-15').getTime(),
+    ).categories.find(c => c.name === 'Device Buyer Fees');
+
+    // Brampton earned on both runs; Mississauga only on the mixed one.
+    expect(cat(BRAMPTON)?.count).toBe(2);
+    expect(cat(MISSY)?.count).toBe(1);
+    expect(cat(MISSY)?.profit).toBe(25);
+  });
+
+  it('THE DASHBOARD CARDS SPLIT IT TOO', () => {
+    const card = (scope: string) => dashboardPeriods({
+      data: [], salesTransactions: [], settlements: [mixed],
+      settlementFeeShares: scopeSettlementFeeShares([mixed], drops, scope, BRAMPTON),
+    }, new Date('2026-07-05T12:00:00Z')).today.profit;
+    expect(card(BRAMPTON)).toBe(35);
+    expect(card(MISSY)).toBe(25);
+    expect(card(BRAMPTON) + card(MISSY)).toBe(60);
+  });
+
+  it('A SHOP WITH NOTHING OF ITS OWN SEES NOTHING, not a share of somebody else\u2019s', () => {
+    const bramOnly: ProfitLossInput = {
+      ...input,
+      settlements: [settle({ id: 's2', date: '2026-07-05', locationId: BRAMPTON,
+        dropOffIds: ['d1', 'd2'], totalFees: 35 })],
+    };
+    const fee = (scope: string) =>
+      profitAndLoss(scopeProfitLossInput(bramOnly, scope, withDrops), '2026-07-01', '2026-07-31')
+        .deviceBuyerFeeIncome;
+    expect(fee(BRAMPTON)).toBe(35);
+    expect(fee(MISSY)).toBe(0);
   });
 });

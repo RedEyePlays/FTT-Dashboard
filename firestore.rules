@@ -859,6 +859,23 @@ service cloud.firestore {
         allow delete: if isOwnerOf(ws);
       }
 
+      // CASH CARRIED BETWEEN THE TWO STORES (domain/interStore.ts).
+      //
+      // OWNER-ONLY TO WRITE, unlike almost everything else here, and
+      // deliberately stricter than settlements: this record says a pile of
+      // cash left one till and arrived at another, and nobody but the owner
+      // carries it. A record nobody can write is better than one anybody can,
+      // because an inter-store transfer that matches no position is
+      // indistinguishable from cash going missing.
+      //
+      // DELETE IS REFUSED OUTRIGHT. Correcting a handover means recording the
+      // opposite one, so the trail keeps both halves.
+      match /interStoreTransfers/{id} {
+        allow read: if activeMemberOf(ws);
+        allow create, update: if isOwnerOf(ws);
+        allow delete: if false;
+      }
+
       // CUSTOM PC BUILDS (domain/pcBuild.ts). An EXPLICIT block rather than the
       // catch-all below, so the permissions are stated where somebody reading
       // the rules will find them.

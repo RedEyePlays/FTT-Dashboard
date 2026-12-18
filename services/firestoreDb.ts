@@ -44,6 +44,12 @@ export const COLLECTIONS = [
   'receipts',
   // Custom PC builds (domain/pcBuild.ts).
   'pcBuilds',
+  // CASH CARRIED FROM ONE STORE TO THE OTHER (domain/interStore.ts).
+  // Multi-store stage 10. Its own collection because the POSITION between the
+  // shops is derived from the settlements every time it is read, and this is
+  // the one thing about it that cannot be: somebody physically moved notes,
+  // which is an event. Never written automatically.
+  'interStoreTransfers',
   // STOCK MOVING BETWEEN STORES (domain/transfers.ts). Multi-store stage 4.
   // Its own collection because a device in transit is a real state with real
   // money in it: "it's at the other store now" is not good enough when a

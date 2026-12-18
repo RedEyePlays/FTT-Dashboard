@@ -339,6 +339,13 @@ describe('WHAT EACH STAGE DID, AND DID NOT, CHANGE', () => {
       'components/repairsStoreScope.test.tsx', 'components/dropOffsStoreScope.test.tsx',
       'components/InventoryView.tsx', 'components/InventoryView.storeScope.test.tsx',
       'components/quickSaleOtherStore.test.tsx',
+      // Stage 10: a drop-off fee is earned where the device was TAKEN IN, not
+      // where the buyer settled up, and the cash a settlement moves between
+      // the two tills is named rather than silently absorbed. Both read a
+      // record's own store: `settlementFeeByStore` reads the DROP-OFF's, one
+      // device at a time, and `settlementInterStoreMoves` compares it with
+      // the settlement's. Neither writes one, and neither touches a drawer.
+      'domain/dropoffs.ts', 'domain/interStore.ts', 'domain/interStore.test.ts',
     ];
     const hits = execSync(
       "grep -rln 'locationId' --include=*.ts --include=*.tsx . | grep -v node_modules || true",

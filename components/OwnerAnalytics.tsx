@@ -7,7 +7,7 @@ import {
   BarChart3, DollarSign, TrendingUp, Percent, ShoppingCart, Wrench, Smartphone, CheckCircle2,
   CreditCard, Package, Clock, Users as UsersIcon, Download, FileText, Activity, AlertTriangle,
 } from 'lucide-react';
-import { SalesTransaction, Repair, InventoryItem, Customer, AuditEntry, ActivityEntry, Settlement, Location } from '../types';
+import { SalesTransaction, Repair, InventoryItem, Customer, AuditEntry, ActivityEntry, DropOff, Settlement, Location } from '../types';
 import { jsPDF } from 'jspdf';
 import {
   computeAnalytics, presetRange, RangePreset, eodRows, eodCsv, AnalyticsInput,
@@ -28,6 +28,14 @@ interface Props {
   activity: ActivityEntry[];
   // Device-buyer settlements — fee income only (see domain/analytics.ts).
   settlements: Settlement[];
+  /**
+   * The drop-offs those settlements reference, for WHERE EACH FEE WAS EARNED.
+   *
+   * A fee belongs to the store that took the device in and fronted the cash,
+   * not the till the buyer settled at. Optional — without them a store's fee
+   * income falls back to the collecting store, as it did before.
+   */
+  dropOffs?: DropOff[];
   darkMode: boolean;
   // settings.operations.booksStartDate — clamps every figure's window start.
   booksStartDate?: string;
@@ -59,7 +67,7 @@ const PRESETS: { id: RangePreset; label: string }[] = [
 const card = 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl';
 
 export const OwnerAnalytics: React.FC<Props> = ({
-  salesTransactions, repairs, inventory, customers, auditLogs, activity, settlements, booksStartDate, darkMode,
+  salesTransactions, repairs, inventory, customers, auditLogs, activity, settlements, dropOffs, booksStartDate, darkMode,
   locations = [], scope = ALL_STORES_SCOPE, scopeChoices = [], onChangeScope,
 }) => {
   const [preset, setPreset] = useState<RangePreset>('today');
@@ -68,9 +76,10 @@ export const OwnerAnalytics: React.FC<Props> = ({
   const range = useMemo(() => presetRange(preset, Date.now(), custom), [preset, custom]);
   const fullInput: AnalyticsInput = { salesTransactions, repairs, inventory, customers, auditLogs, activity, settlements };
   const input = useMemo(
-    () => scopeAnalyticsInput(fullInput, scope, { locations }),
+    // `dropOffs` says where each fee was EARNED — see ScopeContext.dropOffs.
+    () => scopeAnalyticsInput(fullInput, scope, { locations, dropOffs }),
     // Deps are the pieces of `fullInput`, which is rebuilt every render.
-    [salesTransactions, repairs, inventory, customers, auditLogs, activity, settlements, scope, locations],
+    [salesTransactions, repairs, inventory, customers, auditLogs, activity, settlements, dropOffs, scope, locations],
   );
   const a = useMemo(() => computeAnalytics(range, { ...input, booksStartDate }), [range, input, booksStartDate]);
   // Stock on its way to the other shop is still THIS shop's asset until the
