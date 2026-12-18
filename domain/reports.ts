@@ -1,7 +1,7 @@
 import { SalesTransaction, InventoryItem, PayPeriodPaid, CashReconciliation, CashDrawerEntry, Settlement, DeviceBuyer, Expense, StaffBonus } from '../types';
 import { bonusTotal } from './bonuses';
 import { clampToBooksStart, booksStartClamps } from './dates';
-import { isLegacySettlement, settlementFeeIncome } from './dropoffs';
+import { SettlementFeeShares, isLegacySettlement, settlementFeeIncome } from './dropoffs';
 import { isReversed } from './pos';
 import { kindOf } from './inventory';
 import { ExpenseCategory, plExpenseTotal, expenseTotalsByCategory, CategoryTotal } from './expenses';
@@ -1016,7 +1016,34 @@ export interface ProfitLossInput {
   inventory: InventoryItem[];
   payPeriods: PayPeriodPaid[];       // paid pay-period snapshots (gross pay)
   cashReconciliations: CashReconciliation[];
+  /**
+   * Settlement RUNS in scope — filtered by the till that collected, which is
+   * what the Device Buyer Settlements tab lists.
+   *
+   * NOT what the fee line reads when a store scope is on: see
+   * `feeSettlements` below. The two differ for exactly the case this whole
+   * change is about, a run collected at one shop for devices taken in at both.
+   */
   settlements: Settlement[];
+  /**
+   * EVERY settlement, for the fee line only.
+   *
+   * A fee is earned where the device was taken in, so Mississauga's fee
+   * income lives inside runs that Brampton collected and that are therefore
+   * absent from `settlements` above. Absent means "no store scope" and the
+   * fee line reads `settlements`, exactly as it always did.
+   */
+  feeSettlements?: Settlement[];
+  /**
+   * One store's share of each settlement's fees, by settlement id.
+   *
+   * ABSENT MEANS THE COMBINED BOOKS, which read `totalFees` exactly as they
+   * always did. Present, it is the store-scoped split — a fee is earned where
+   * the device was taken in, not where the buyer settled up. Built by the
+   * scope layer (domain/storeScope.ts); nothing here knows what a location is.
+   */
+  settlementFeeShares?: SettlementFeeShares;
+
   // The general expense ledger (domain/expenses.ts) — every business expense
   // regardless of payment method. This REPLACES the old cashReconciliations-
   // only cashExpenses figure: a cash-paid expense entered through the ledger
@@ -1135,8 +1162,12 @@ export const profitAndLoss = (input: ProfitLossInput, start: string, end: string
   // settlementFeeIncome (domain/dropoffs.ts) is the SHARED derivation — the
   // analytics path (Dashboard tiles / Close Out / Daily History) calls the
   // same function, so the two can't drift on what counts as fee income.
+  // The fee line reads every settlement and takes this store's share of each
+  // (see ProfitLossInput.feeSettlements). With no store scope both of these
+  // are the same array and the same arithmetic as before.
   const deviceBuyerFeeIncome = round2(settlementFeeIncome(
-    settlements.filter(s => inDateRange(s.date, lo, hi)),
+    (input.feeSettlements || settlements).filter(s => inDateRange(s.date, lo, hi)),
+    input.settlementFeeShares,
   ));
 
   const grossProfit = round2(revenue - costOfGoods);

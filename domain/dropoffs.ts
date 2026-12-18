@@ -461,8 +461,176 @@ export const LEGACY_SETTLEMENT_NOTE =
  */
 export function settlementFeeIncome(
   settlements: Pick<Settlement, 'totalFees'>[],
+  shares?: SettlementFeeShares,
 ): number {
-  return settlements.reduce((sum, s) => sum + (s.totalFees || 0), 0);
+  return settlements.reduce((sum, s) => sum + settlementFeeOf(s, shares), 0);
+}
+
+/**
+ * ONE STORE'S SHARE OF EACH SETTLEMENT'S FEES, by settlement id.
+ *
+ * The one thing that is threaded through the three figures that report fee
+ * income — the P&L, the analytics tiles and the dashboard period cards —
+ * instead of three copies of the split rule. Absent means the combined books,
+ * and every consumer then reads `totalFees` exactly as it always did; a test
+ * pins that identity on each of them.
+ */
+export type SettlementFeeShares = Map<string, number>;
+
+/** What one settlement contributes to the figure being reported. */
+export function settlementFeeOf(
+  s: Pick<Settlement, 'totalFees'> & { id?: string },
+  shares?: SettlementFeeShares,
+): number {
+  if (!shares) return s.totalFees || 0;
+  return shares.get(s.id || '') || 0;
+}
+
+/** Build the share map for one store. */
+export function settlementFeeShares(
+  settlements: (Pick<Settlement, 'dropOffIds' | 'totalFees' | 'lineAdjustments' | 'locationId'> & { id: string })[],
+  dropOffsById: Map<string, Pick<DropOff, 'locationId' | 'dropOffFee'>>,
+  storeId: string,
+  defaultLocationId: string,
+): SettlementFeeShares {
+  const out: SettlementFeeShares = new Map();
+  for (const s of settlements || []) {
+    const share = settlementFeeByStore(s, dropOffsById, defaultLocationId).get(storeId) || 0;
+    if (Math.abs(share) >= 0.005) out.set(s.id, round2(share));
+  }
+  return out;
+}
+
+/**
+ * The settlements that actually earned fees in this scope.
+ *
+ * COUNTS MUST FOLLOW THE MONEY. "Device Buyer Fees — 3 settlements" beside a
+ * figure that only two of them contributed to is the kind of mismatch that
+ * makes somebody distrust the whole screen. Unscoped, this is every
+ * settlement it was given, unchanged.
+ */
+export function feeEarningSettlements<T extends { id?: string }>(
+  settlements: T[],
+  shares?: SettlementFeeShares,
+): T[] {
+  if (!shares) return settlements;
+  return (settlements || []).filter(s => Math.abs(shares.get(s.id || '') || 0) >= 0.005);
+}
+
+/* ---------------- Whose fee is it? ---------------- */
+
+/**
+ * The fee ACTUALLY charged for one device in one settlement.
+ *
+ * Not `DropOff.dropOffFee`: the review screen can correct a fee per device,
+ * and `Settlement.totalFees` is the sum AFTER those corrections
+ * (buildSettlementFromReview). Reading the drop-off's stored fee would
+ * attribute money nobody was charged.
+ */
+export function settledLineFee(
+  s: Pick<Settlement, 'lineAdjustments'>,
+  dropOffId: string,
+  d: Pick<DropOff, 'dropOffFee'> | undefined,
+): number {
+  const adjusted = (s.lineAdjustments || []).find(a => a.dropOffId === dropOffId);
+  if (adjusted) return round2(adjusted.adjustedFee || 0);
+  return round2(d?.dropOffFee || 0);
+}
+
+/**
+ * ONE SETTLEMENT'S FEE INCOME, SPLIT BY THE STORE THAT EARNED IT.
+ *
+ * THE RULE, AND WHY IT CHANGED. The fee is payment for fronting the cash and
+ * carrying the risk, so it belongs to the store whose till paid out — which is
+ * where the device was dropped, not where the buyer happened to settle up.
+ * Before this, a settlement collected at Brampton booked 100% of its fees to
+ * Brampton including fees earned on devices dropped at Mississauga, and the
+ * buyer almost always settles at Brampton.
+ *
+ * The old rule justified itself with "a settlement may group units from both
+ * shops, so it cannot inherit theirs". True of the settlement as a whole, and
+ * false of its fees: `dropOffIds` names every device and each one carries its
+ * own location and its own fee. The split was always available a level down.
+ *
+ * THE PARTS SUM TO `totalFees` EXACTLY, which is the property that matters —
+ * a cent of drift here reads as a bug in the P&L for ever. Two things make it
+ * true rather than nearly true:
+ *
+ *   • money is allocated from the ACTUAL adjusted line fees, never by
+ *     proportion of a total, so there is no division to round; and
+ *   • whatever `totalFees` does not account for — a referenced drop-off that
+ *     is not loaded, a legacy record whose stored total does not match its
+ *     lines — is a RESIDUAL booked to the collecting store, which is exactly
+ *     where all of it used to go. Nothing can go missing.
+ *
+ * A referenced drop-off with no `locationId` reads as the default store, the
+ * same convention `byStore` uses in domain/storeScope.ts.
+ */
+export function settlementFeeByStore(
+  s: Pick<Settlement, 'dropOffIds' | 'totalFees' | 'lineAdjustments' | 'locationId'>,
+  dropOffsById: Map<string, Pick<DropOff, 'locationId' | 'dropOffFee'>>,
+  defaultLocationId: string,
+): Map<string, number> {
+  const out = new Map<string, number>();
+  const addTo = (storeId: string, amount: number) => {
+    if (Math.abs(amount) < 0.005) return;
+    out.set(storeId, round2((out.get(storeId) || 0) + amount));
+  };
+
+  let attributed = 0;
+  for (const id of s.dropOffIds || []) {
+    const d = dropOffsById.get(id);
+    const fee = settledLineFee(s, id, d);
+    if (!d) continue;                       // unresolvable: left to the residual
+    attributed = round2(attributed + fee);
+    addTo(d.locationId || defaultLocationId, fee);
+  }
+
+  const residual = round2((s.totalFees || 0) - attributed);
+  if (Math.abs(residual) >= 0.005) addTo(s.locationId || defaultLocationId, residual);
+  return out;
+}
+
+/**
+ * Fee income across many settlements, by the store that earned it.
+ *
+ * The same derivation as `settlementFeeIncome` one level down: summing every
+ * store's figure here gives that function's answer, so the combined books
+ * cannot disagree with the two stores added together.
+ */
+export function settlementFeeIncomeByStore(
+  settlements: Pick<Settlement, 'dropOffIds' | 'totalFees' | 'lineAdjustments' | 'locationId'>[],
+  dropOffsById: Map<string, Pick<DropOff, 'locationId' | 'dropOffFee'>>,
+  defaultLocationId: string,
+): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const s of settlements || []) {
+    for (const [storeId, amount] of settlementFeeByStore(s, dropOffsById, defaultLocationId)) {
+      out.set(storeId, round2((out.get(storeId) || 0) + amount));
+    }
+  }
+  return out;
+}
+
+/**
+ * ONE STORE'S share of one settlement's fees.
+ *
+ * The figure the P&L and the analytics tiles need: `settlementFeeIncome` with
+ * a store attached. With no store it IS `settlementFeeIncome` — see the
+ * identity test — so the combined books run the same arithmetic they always
+ * did on the same records.
+ */
+export function settlementFeeIncomeFor(
+  settlements: Pick<Settlement, 'dropOffIds' | 'totalFees' | 'lineAdjustments' | 'locationId'>[],
+  scope: { storeId: string; defaultLocationId: string } | undefined,
+  dropOffsById: Map<string, Pick<DropOff, 'locationId' | 'dropOffFee'>>,
+): number {
+  if (!scope) return settlementFeeIncome(settlements as Pick<Settlement, 'totalFees'>[]);
+  let sum = 0;
+  for (const s of settlements || []) {
+    sum = round2(sum + (settlementFeeByStore(s, dropOffsById, scope.defaultLocationId).get(scope.storeId) || 0));
+  }
+  return sum;
 }
 
 /* ---------------- Legacy field normalization ---------------- */

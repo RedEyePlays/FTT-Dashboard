@@ -3,7 +3,7 @@ import { kindOf } from './inventory';
 import { isRepairOpen, repairPartsCost as partsCostOf } from './repairs';
 import { customerStats } from './customers';
 import { isReversed } from './pos';
-import { settlementFeeIncome } from './dropoffs';
+import { SettlementFeeShares, feeEarningSettlements, settlementFeeIncome } from './dropoffs';
 import { repairCostMovedToInventory } from './repairCostWriteback';
 import { toISODate, clampToBooksStartMs } from './dates';
 
@@ -99,6 +99,16 @@ export interface AnalyticsInput {
   // deviceBuyerFeeIncome below). Optional so existing callers/tests that pass
   // no settlements keep their exact previous numbers.
   settlements?: Settlement[];
+  /**
+   * One store's share of each settlement's fees, by settlement id.
+   *
+   * ABSENT MEANS THE COMBINED BOOKS and every figure below reads `totalFees`
+   * exactly as it always did. Present, it is the store-scoped split: a fee is
+   * earned where the device was taken in, not where the buyer settled up (see
+   * settlementFeeByStore). The scope layer builds it; nothing here knows what
+   * a location is.
+   */
+  settlementFeeShares?: SettlementFeeShares;
   // The shop's books start date (settings.operations.booksStartDate). Clamps
   // the window start so no figure here reaches back into the partial
   // pre-system history. Optional — unset means no clamp, exactly as before.
@@ -283,9 +293,12 @@ export function computeAnalytics(range: DateRange, input: AnalyticsInput, now: n
   // and the revenue-per-sale averages. This matches the P&L, where fee income
   // is applied at the net-profit line rather than to the revenue line.
   const settledInRange = (settlements || []).filter(s => inRange(ymdMs(s.date), range));
-  const deviceBuyerFeeIncome = settlementFeeIncome(settledInRange);
+  const deviceBuyerFeeIncome = settlementFeeIncome(settledInRange, input.settlementFeeShares);
   grossProfit += deviceBuyerFeeIncome;
-  bumpCat('Device Buyer Fees', 0, deviceBuyerFeeIncome, settledInRange.length);
+  // The COUNT follows the money: under a store scope this is the settlements
+  // that earned fees here, not every settlement in the period.
+  bumpCat('Device Buyer Fees', 0, deviceBuyerFeeIncome,
+    feeEarningSettlements(settledInRange, input.settlementFeeShares).length);
 
   // Trade-ins: reserved category (0 until a trade-in module lands).
   bumpCat('Trade-Ins', 0, 0, 0);
@@ -322,7 +335,7 @@ export function computeAnalytics(range: DateRange, input: AnalyticsInput, now: n
   const outOfStock = accessories.filter(i => (i.quantity || 0) <= 0).length;
 
   // --- Chart series (daily buckets across the range, capped) ---
-  const revenueSeries = buildDailySeries(range, txns, inventory, txnInvIds, settledInRange);
+  const revenueSeries = buildDailySeries(range, txns, inventory, txnInvIds, settledInRange, input.settlementFeeShares);
   const categories = [...cat.values()].filter(c => c.count > 0 || c.revenue !== 0).sort((a, b) => b.revenue - a.revenue);
   const categorySeries = categories.map(c => ({ name: c.name, value: Math.round(c.revenue) }));
   const paymentSeries = [
@@ -384,6 +397,7 @@ function buildDailySeries(
   inventory: InventoryItem[],
   txnInvIds: Set<string>,
   settledInRange: Settlement[] = [],
+  shares?: SettlementFeeShares,
 ) {
   const days = Math.min(60, Math.max(1, Math.round((range.end - range.start) / DAY)));
   const buckets = new Map<string, { revenue: number; profit: number }>();
@@ -402,7 +416,7 @@ function buildDailySeries(
   // (see the fee-income block in computeAnalytics). Without this the Daily
   // History chart would disagree with the headline profit tile above it on any
   // day a buyer was settled.
-  settledInRange.forEach(s => add(s.date, 0, settlementFeeIncome([s])));
+  settledInRange.forEach(s => add(s.date, 0, settlementFeeIncome([s], shares)));
   return [...buckets.entries()].map(([date, v]) => ({ date: date.slice(5), revenue: Math.round(v.revenue), profit: Math.round(v.profit) }));
 }
 

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  AppUser, CashReconciliation, COMPANY_LOCATION_ID, Expense, InventoryItem, Location,
+  AppUser, CashReconciliation, COMPANY_LOCATION_ID, DropOff, Expense, InventoryItem, Location,
   PayPeriodPaid, Repair, SalesTransaction, Settlement, StaffBonus, TimeEntry,
 } from '../types';
 import { profitAndLoss, ProfitLossInput } from './reports';
@@ -624,5 +624,96 @@ describe('inventoryAtStore — the grid’s filter', () => {
     expect(inventoryAtStore(rows, ALL_STORES_SCOPE, BRAMPTON)).toHaveLength(2);
     // The same answer scopeInventory gives, which is the one the books use.
     expect(scopeInventory(rows, BRAMPTON, BRAMPTON, new Set()).map(i => i.id)).toEqual(['v1']);
+  });
+});
+
+/* ======================================================================== *
+ * STAGE 10: A FEE IS EARNED WHERE THE DEVICE CAME IN
+ *
+ * The buyer drops devices at both shops and almost always settles at
+ * Brampton. Booking the fees to the collecting till — stage 7's rule — meant
+ * Mississauga earned nothing on devices it took in and financed, and
+ * Brampton's P&L was flattered by exactly that amount. These run the whole
+ * way through `scopeProfitLossInput` into `profitAndLoss`, because the split
+ * being right in `domain/dropoffs.ts` is worth nothing if the scoped input
+ * does not carry it.
+ * ======================================================================== */
+
+describe('a settlement collected at one shop for devices taken in at both', () => {
+  const drops: DropOff[] = [
+    { id: 'd1', buyerId: 'r1', deviceName: 'A', purchasePrice: 300, paidBy: 'store', dropOffFee: 20,
+      dateDropped: '2026-07-01', status: 'accepted', notes: '', locationId: BRAMPTON },
+    { id: 'd2', buyerId: 'r1', deviceName: 'B', purchasePrice: 200, paidBy: 'store', dropOffFee: 15,
+      dateDropped: '2026-07-01', status: 'accepted', notes: '', locationId: BRAMPTON },
+    { id: 'd3', buyerId: 'r1', deviceName: 'C', purchasePrice: 250, paidBy: 'store', dropOffFee: 25,
+      dateDropped: '2026-07-01', status: 'accepted', notes: '', locationId: MISSY },
+  ];
+  const mixed = settle({
+    id: 's1', date: '2026-07-05', locationId: BRAMPTON,
+    dropOffIds: ['d1', 'd2', 'd3'], totalFees: 60,
+  });
+  const input: ProfitLossInput = {
+    transactions: [], inventory: [], payPeriods: [], cashReconciliations: [],
+    settlements: [mixed], expenses: [], expenseCategories: DEFAULT_EXPENSE_CATEGORIES,
+  };
+  const withDrops = { locations: locs, now: NOW, dropOffs: drops };
+  const feeFor = (scope: string) =>
+    profitAndLoss(scopeProfitLossInput(input, scope, withDrops), '2026-07-01', '2026-07-31')
+      .deviceBuyerFeeIncome;
+
+  it('BOOKS EACH FEE TO THE SHOP THAT TOOK THE DEVICE IN', () => {
+    expect(feeFor(BRAMPTON)).toBe(35);
+    expect(feeFor(MISSY)).toBe(25);
+  });
+
+  it('AND THE COMPANY FIGURE IS UNTOUCHED — the shops add up to it', () => {
+    const combined = profitAndLoss(input, '2026-07-01', '2026-07-31').deviceBuyerFeeIncome;
+    expect(combined).toBe(60);
+    expect(feeFor(BRAMPTON) + feeFor(MISSY)).toBe(combined);
+  });
+
+  it('the settlements TAB still lists the run where it was collected', () => {
+    // Two questions, two answers: which runs happened here, and what did we
+    // earn here. Only the second one changed.
+    expect(scopeProfitLossInput(input, BRAMPTON, withDrops).settlements.map(s => s.id)).toEqual(['s1']);
+    expect(scopeProfitLossInput(input, MISSY, withDrops).settlements).toEqual([]);
+  });
+
+  it('WITHOUT THE DROP-OFFS it falls back to the collecting till, as before', () => {
+    // A caller that has not been given them under-reports nothing and
+    // invents nothing — it is exactly the old behaviour.
+    const blind = (scope: string) =>
+      profitAndLoss(scopeProfitLossInput(input, scope, ctx), '2026-07-01', '2026-07-31')
+        .deviceBuyerFeeIncome;
+    expect(blind(BRAMPTON)).toBe(60);
+    expect(blind(MISSY)).toBe(0);
+    expect(blind(BRAMPTON) + blind(MISSY)).toBe(60);
+  });
+
+  it('an adjusted line is split at the fee actually charged', () => {
+    const adjusted: ProfitLossInput = {
+      ...input,
+      settlements: [{ ...mixed, totalFees: 48.5,
+        lineAdjustments: [{ dropOffId: 'd3', originalFee: 25, adjustedFee: 13.5 }] }],
+    };
+    const fee = (scope: string) =>
+      profitAndLoss(scopeProfitLossInput(adjusted, scope, withDrops), '2026-07-01', '2026-07-31')
+        .deviceBuyerFeeIncome;
+    expect(fee(BRAMPTON)).toBe(35);
+    expect(fee(MISSY)).toBe(13.5);
+    expect(fee(BRAMPTON) + fee(MISSY)).toBe(48.5);
+  });
+
+  it('A SHOP WITH NOTHING OF ITS OWN SEES NOTHING, not a share of somebody else\u2019s', () => {
+    const bramOnly: ProfitLossInput = {
+      ...input,
+      settlements: [settle({ id: 's2', date: '2026-07-05', locationId: BRAMPTON,
+        dropOffIds: ['d1', 'd2'], totalFees: 35 })],
+    };
+    const fee = (scope: string) =>
+      profitAndLoss(scopeProfitLossInput(bramOnly, scope, withDrops), '2026-07-01', '2026-07-31')
+        .deviceBuyerFeeIncome;
+    expect(fee(BRAMPTON)).toBe(35);
+    expect(fee(MISSY)).toBe(0);
   });
 });

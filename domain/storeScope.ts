@@ -4,6 +4,7 @@ import {
 } from '../types';
 import { activeLocations, defaultLocation, LocationMember, permittedLocations } from './locations';
 import { PaidBreakRule, workedHours } from './timeclock';
+import { SettlementFeeShares, settlementFeeShares } from './dropoffs';
 import { toISODate } from './dates';
 
 /**
@@ -266,6 +267,17 @@ export interface ScopeContext {
    * profit and company payroll disagree by exactly the capped minutes.
    */
   paidBreakRule?: PaidBreakRule;
+  /**
+   * The drop-offs the settlements reference.
+   *
+   * Needed because a settlement's FEES belong to the stores that took the
+   * devices in, one device at a time, and only the drop-off says where that
+   * was. Optional — without them a store's fee income falls back to the
+   * collecting store, which is exactly what it was before this stage, so a
+   * caller that has not been updated under-reports nothing and invents
+   * nothing.
+   */
+  dropOffs?: DropOff[];
   now?: number;
 }
 
@@ -475,22 +487,61 @@ export const scopeRepairs = (repairs: Repair[], scope: StoreScope, defaultLocati
 /**
  * DROP-OFFS BY THE SHOP THAT TOOK THEM IN.
  *
- * `scopeSettlements` below filters by the TILL THAT COLLECTED the money
- * (stage 7's decision — a settlement may group units from both shops, so it
- * cannot inherit theirs). These two therefore answer two different questions
- * and may disagree for a mixed batch, which is correct rather than a bug:
+ * `scopeSettlements` below filters by the TILL THAT COLLECTED the money, and
+ * that is now the only question it answers: which settlement RUNS happened
+ * here. It no longer decides where the fee income lands.
+ *
+ * WHAT STAGE 7 GOT WRONG, AND WHY IT IS GONE. This comment used to say that a
+ * settlement "may group units from both shops, so it cannot inherit theirs",
+ * and concluded that the P&L should book its fees to the collecting store.
+ * The first half is true; the conclusion does not follow. `Settlement.
+ * dropOffIds` names every device, each device carries its own location and
+ * its own fee, and the split was always one level down. What it cost in the
+ * meantime: the buyer drops devices at both shops and almost always settles
+ * at Brampton, so Mississauga earned nothing on devices it took in and
+ * financed, and Brampton's P&L was flattered by exactly that amount.
+ *
+ * THE RULE NOW: a drop-off fee is payment for fronting the cash and carrying
+ * the risk, so it belongs to the store whose till paid out — the store that
+ * took the device in. `settlementFeeShares` (domain/dropoffs.ts) does the
+ * split per device, the two stores' shares sum to `totalFees` exactly, and
+ * the combined books are unchanged because nothing is created or destroyed.
+ *
+ * So these two functions answer:
  *
  *   • "which units did we take in at Mississauga?"  → this one;
- *   • "what did Mississauga make on drop-offs?"     → scopeSettlements.
- *
- * Both are right. The Drop-offs screen asks the first and the P&L asks the
- * second, and neither should be made to answer the other's question.
+ *   • "which settlement runs were collected here?"  → scopeSettlements;
+ *   • "what did Mississauga make on drop-offs?"     → settlementFeeShares.
  */
 export const scopeDropOffs = (d: DropOff[], scope: StoreScope, defaultLocationId: string): DropOff[] =>
   (isAllStores(scope) ? d || [] : byStore(d || [], scope, defaultLocationId));
 
 export const scopeSettlements = (s: Settlement[], scope: StoreScope, defaultLocationId: string): Settlement[] =>
   (isAllStores(scope) ? s || [] : byStore(s || [], scope, defaultLocationId));
+
+/**
+ * ONE STORE'S SHARE OF EVERY SETTLEMENT'S FEES.
+ *
+ * The one place the location rule meets the money rule. Everything else in
+ * this module filters arrays and adds up nothing; this returns a map that the
+ * P&L, the analytics tiles and the dashboard cards all thread through the
+ * SAME derivation in domain/dropoffs.ts, so the three figures cannot drift
+ * from each other or from the combined books.
+ *
+ * `undefined` for a combined scope, and that is load-bearing in the same way
+ * `scopeAll` returning its input is: with no map, every consumer reads
+ * `totalFees` through the code path it always used.
+ */
+export const scopeSettlementFeeShares = (
+  settlements: Settlement[] | undefined,
+  dropOffs: DropOff[] | undefined,
+  scope: StoreScope,
+  defaultLocationId: string,
+): SettlementFeeShares | undefined => {
+  if (isAllStores(scope)) return undefined;
+  const byId = new Map((dropOffs || []).map(d => [d.id, d]));
+  return settlementFeeShares(settlements || [], byId, scope, defaultLocationId);
+};
 
 export const scopeDrawers = (
   recs: CashReconciliation[],
@@ -540,7 +591,13 @@ export const scopeProfitLossInput = <T extends ScopedPLInput>(
     inventory: scopeInventory(input.inventory, scope, defaultId, txnIds),
     payPeriods: scopePayPeriods(input.payPeriods, scope, ctx),
     cashReconciliations: scopeDrawers(input.cashReconciliations, scope, defaultId),
+    // The RUNS collected here — unchanged, and what the settlements tab lists.
     settlements: scopeSettlements(input.settlements, scope, defaultId),
+    // The fee line reads every run instead, because a run collected at
+    // Brampton can carry fees Mississauga earned. How much of each one is
+    // this store's is the share map beside it.
+    feeSettlements: input.settlements,
+    settlementFeeShares: scopeSettlementFeeShares(input.settlements, ctx.dropOffs, scope, defaultId),
     expenses: scopeExpenses(input.expenses, scope, defaultId),
     bonuses: scopeBonuses(input.bonuses || [], scope),
   };
@@ -582,7 +639,13 @@ export const scopeAnalyticsInput = <T extends ScopedAnalyticsInput>(
     salesTransactions: scopeTransactions(input.salesTransactions, scope, byId, defaultId),
     repairs: scopeRepairs(input.repairs, scope, defaultId),
     inventory: scopeInventory(input.inventory, scope, defaultId, txnIds),
-    ...(input.settlements ? { settlements: scopeSettlements(input.settlements, scope, defaultId) } : {}),
+    // PASSED WHOLE, unlike every other array here: analytics reads
+    // settlements for one thing only, the fee income, and a fee earned at
+    // this store can sit inside a run the other store collected. The share
+    // map beside it says how much of each run is this store's.
+    ...(input.settlements
+      ? { settlementFeeShares: scopeSettlementFeeShares(input.settlements, ctx.dropOffs, scope, defaultId) }
+      : {}),
   };
 };
 

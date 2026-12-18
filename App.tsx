@@ -4127,6 +4127,7 @@ const App: React.FC = () => {
                   payrollDue={allow('payroll.manage') ? dashboardPayrollDue : undefined}
                   onViewPayroll={allow('payroll.manage') ? () => navigate('timeclock') : undefined}
                   settlements={allow('reports.profit.summary') && settlementsLoaded ? settlements : undefined}
+                  dropOffs={dropOffs}
                   onScanReceipt={allow('expenses.add') ? () => navigate('receipts') : undefined}
                   locations={locations} scope={reportScope} scopeChoices={scopeChoices} onChangeScope={setReportScope} />
               : <div className="text-center text-slate-400 py-20">You don't have access to reports.</div>
@@ -4143,7 +4144,7 @@ const App: React.FC = () => {
           )}
           {view === 'analytics' && (
             (appUser.role === 'owner' || appUser.role === 'manager') && allow('reports.profit.detailed')
-              ? <OwnerAnalytics salesTransactions={salesTransactions} repairs={repairs} inventory={data} customers={customers} auditLogs={auditLogs} activity={activityLog} settlements={settlements} booksStartDate={settings.operations.booksStartDate} darkMode={darkMode}
+              ? <OwnerAnalytics salesTransactions={salesTransactions} repairs={repairs} inventory={data} customers={customers} auditLogs={auditLogs} activity={activityLog} settlements={settlements} dropOffs={dropOffs} booksStartDate={settings.operations.booksStartDate} darkMode={darkMode}
                   locations={locations} scope={reportScope} scopeChoices={scopeChoices} onChangeScope={setReportScope} />
               : <div className="text-center text-slate-400 py-20">Owner analytics are restricted to owners (and managers granted financial access).</div>
           )}
@@ -4156,7 +4157,7 @@ const App: React.FC = () => {
             // Reconciliation (and, if granted, Expenses) tab — never a coarse
             // permission standing in as a proxy for profit visibility.
             (allow('cash.reconcile') || allow('reports.profit.summary'))
-              ? <ReportsView salesTransactions={salesTransactions} cashReconciliations={cashReconciliations} storeDrawers={storeDrawers} storeLabel={storeLabel} cashSalesFor={storeCashSalesFor} inventory={data} payPeriods={payPeriods} staffBonuses={visibleBonuses(staffBonuses, { id: appUser?.id || '', canViewPayroll: allow('payroll.manage') })} settlements={settlements} deviceBuyers={deviceBuyers} onSaveReconciliation={handleSaveReconciliation} booksStartDate={settings.operations.booksStartDate} paidBreakRule={paidBreakRule} defaultOpeningFloat={settings.operations.openingFloatDefault}
+              ? <ReportsView salesTransactions={salesTransactions} cashReconciliations={cashReconciliations} storeDrawers={storeDrawers} storeLabel={storeLabel} cashSalesFor={storeCashSalesFor} inventory={data} payPeriods={payPeriods} staffBonuses={visibleBonuses(staffBonuses, { id: appUser?.id || '', canViewPayroll: allow('payroll.manage') })} settlements={settlements} dropOffs={dropOffs} deviceBuyers={deviceBuyers} onSaveReconciliation={handleSaveReconciliation} booksStartDate={settings.operations.booksStartDate} paidBreakRule={paidBreakRule} defaultOpeningFloat={settings.operations.openingFloatDefault}
                   repairs={repairs} customers={customers} auditLogs={auditLogs} activity={activityLog} timeEntries={timeEntries} users={workspaceUsers}
                   expenses={expenses} expenseCategories={settings.expenses.categories}
                   canAddExpense={allow('expenses.add')} canViewAllExpenses={allow('expenses.viewAll')}

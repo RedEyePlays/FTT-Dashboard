@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Wallet, Receipt, Download, Save, AlertTriangle, CheckCircle2, Plus, Trash2, Scale, FileArchive, Truck, DoorOpen, History, LockOpen, Banknote, Pencil, Repeat, SkipForward, ClipboardList, Search } from 'lucide-react';
-import { SalesTransaction, CashReconciliation, CashDrawerEntry, InventoryItem, PayPeriodPaid, Settlement, DeviceBuyer, Repair, Customer, AuditEntry, ActivityEntry, TimeEntry, AppUser, Expense, RecurringExpense, ExpensePaymentMethod, RecurringFrequency, RecurringAmountMode, StaffBonus, Location, COMPANY_LOCATION_ID } from '../types';
+import { SalesTransaction, CashReconciliation, CashDrawerEntry, DropOff, InventoryItem, PayPeriodPaid, Settlement, DeviceBuyer, Repair, Customer, AuditEntry, ActivityEntry, TimeEntry, AppUser, Expense, RecurringExpense, ExpensePaymentMethod, RecurringFrequency, RecurringAmountMode, StaffBonus, Location, COMPANY_LOCATION_ID } from '../types';
 import {
   ExpenseCategory, duePeriodsFor, DuePeriod, isVariableRecurring, lastAmountsForRecurring,
   visibleExpensesFor, canMutateExpense,
@@ -71,6 +71,16 @@ interface Props {
   // paid hours in the Day History figures.
   paidBreakRule?: PaidBreakRule;
   settlements: Settlement[];
+  /**
+   * The drop-offs those settlements reference.
+   *
+   * Only ever used to say WHERE EACH FEE WAS EARNED — a fee belongs to the
+   * store that took the device in and fronted the cash, not to the till the
+   * buyer happened to settle at (domain/dropoffs.ts's settlementFeeByStore).
+   * Optional: without them a store's fee income falls back to the collecting
+   * store, which is what it was before.
+   */
+  dropOffs?: DropOff[];
   deviceBuyers: DeviceBuyer[];
   expenses: Expense[];
   expenseCategories: ExpenseCategory[];
@@ -176,7 +186,7 @@ const tabAllowed = (id: TabId, perms: { canReconcile: boolean; canViewProfit: bo
 };
 
 export const ReportsView: React.FC<Props> = ({
-  salesTransactions, cashReconciliations, storeDrawers, storeLabel, cashSalesFor, inventory, payPeriods, staffBonuses = [], booksStartDate, paidBreakRule = [], settlements, deviceBuyers, onSaveReconciliation,
+  salesTransactions, cashReconciliations, storeDrawers, storeLabel, cashSalesFor, inventory, payPeriods, staffBonuses = [], booksStartDate, paidBreakRule = [], settlements, dropOffs, deviceBuyers, onSaveReconciliation,
   repairs, customers, auditLogs, activity, timeEntries, users, expenses, expenseCategories,
   recurringExpenses, canAddExpense, canViewAllExpenses, currentUserId, canReconcile, canViewProfit,
   canViewDetailedProfit = false,
@@ -227,8 +237,8 @@ export const ReportsView: React.FC<Props> = ({
    */
   const defaultLocationId = useMemo(() => defaultStoreId(locations), [locations]);
   const scopeCtx = useMemo(
-    () => ({ locations, timeEntries, paidBreakRule }),
-    [locations, timeEntries, paidBreakRule],
+    () => ({ locations, timeEntries, paidBreakRule, dropOffs }),
+    [locations, timeEntries, paidBreakRule, dropOffs],
   );
   const plInput = useMemo(
     () => scopeProfitLossInput(fullPlInput, reportScope, scopeCtx),

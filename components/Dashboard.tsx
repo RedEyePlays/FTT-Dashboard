@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { InventoryItem, SalesTransaction, ActivityEntry, Repair, RepairBatch, CashReconciliation, Settlement, InventoryTransfer, Location } from '../types';
+import { InventoryItem, SalesTransaction, ActivityEntry, DropOff, Repair, RepairBatch, CashReconciliation, Settlement, InventoryTransfer, Location } from '../types';
 import { staleTransfers, TRANSFER_STALE_DAYS } from '../domain/transfers';
 import { unreconciledDays, isRecognizedSale } from '../domain/reports';
 import { dashboardPeriods, settlementsIncluded } from '../domain/dashboardPeriods';
@@ -15,7 +15,7 @@ import { printSalesReceipt } from '../services/salesReceipt';
 import { getStoreProfile } from './SettingsModal';
 import {
   ALL_STORES_SCOPE, StoreScope, allTxnInventoryIds, defaultStoreId, inTransitNote, inTransitValue,
-  scopeInventory, scopeRepairs, scopeSettlements, scopeTransactions, indexInventory,
+  scopeInventory, scopeRepairs, scopeSettlementFeeShares, scopeTransactions, indexInventory,
 } from '../domain/storeScope';
 import { ScopeBadge, StoreScopePicker } from './StoreScopePicker';
 import {
@@ -73,6 +73,15 @@ interface DashboardProps {
   // The cards say so when it's absent, rather than passing an incomplete
   // figure off as a complete one.
   settlements?: Settlement[];
+  /**
+   * The drop-offs those settlements reference — WHERE EACH FEE WAS EARNED.
+   *
+   * A fee belongs to the store that took the device in and fronted the cash,
+   * not the till the buyer settled at (domain/dropoffs.ts's
+   * settlementFeeByStore). Optional, and absent falls back to the collecting
+   * store, which is what these cards showed before.
+   */
+  dropOffs?: DropOff[];
   onViewCash?: () => void;
   // Active-layaways tile (owner/manager tier, same as onViewCash) — omitted
   // hides the tile for anyone who can't reach the list it links to.
@@ -123,7 +132,7 @@ const relTime = (ts: number) => {
 };
 const platformLabel = (p?: string) => (p && p !== 'None / In-Store' ? p : 'In-Store');
 
-export const Dashboard: React.FC<DashboardProps> = ({ data: allData, salesTransactions: allSales, activity, repairs: allRepairs = [], repairBatches = [], canViewProfit = true, onViewAnalytics, onViewRepairs, cashReconciliations, drawerStoreName, transfers, onViewInventoryTransfers, onViewCash, onViewLayaways, payrollDue, onViewPayroll, booksStartDate, settlements: allSettlements, onScanReceipt, locations = [], scope = ALL_STORES_SCOPE, scopeChoices = [], onChangeScope }) => {
+export const Dashboard: React.FC<DashboardProps> = ({ data: allData, salesTransactions: allSales, activity, repairs: allRepairs = [], repairBatches = [], canViewProfit = true, onViewAnalytics, onViewRepairs, cashReconciliations, drawerStoreName, transfers, onViewInventoryTransfers, onViewCash, onViewLayaways, payrollDue, onViewPayroll, booksStartDate, settlements: allSettlements, dropOffs, onScanReceipt, locations = [], scope = ALL_STORES_SCOPE, scopeChoices = [], onChangeScope }) => {
   const mask = (v: string) => (canViewProfit ? v : '•••');
   /* ---------------- The scoped arrays everything below reads ----------------
    *
@@ -142,9 +151,13 @@ export const Dashboard: React.FC<DashboardProps> = ({ data: allData, salesTransa
     [allSales, allData, scope, defaultLocationId],
   );
   const repairs = useMemo(() => scopeRepairs(allRepairs, scope, defaultLocationId), [allRepairs, scope, defaultLocationId]);
-  const settlements = useMemo(
-    () => (allSettlements ? scopeSettlements(allSettlements, scope, defaultLocationId) : undefined),
-    [allSettlements, scope, defaultLocationId],
+  // NOT FILTERED BY THE COLLECTING TILL any more: a run collected at Brampton
+  // can carry fees Mississauga earned, so both shops' cards have to see every
+  // run. How much of each one is this store's is the share map beside it.
+  const settlements = allSettlements;
+  const settlementFeeShares = useMemo(
+    () => scopeSettlementFeeShares(allSettlements, dropOffs, scope, defaultLocationId),
+    [allSettlements, dropOffs, scope, defaultLocationId],
   );
   // Stock on its way to the other shop is still this shop's asset until the
   // other shop accepts it (stage 4 leaves `locationId` at the sender), so it
@@ -196,7 +209,7 @@ export const Dashboard: React.FC<DashboardProps> = ({ data: allData, salesTransa
     // these totals were hand-rolled inline, which is precisely how this became
     // the last profit surface still missing settlement income while the P&L
     // and Owner Analytics both had it.
-    const periods = dashboardPeriods({ data, salesTransactions, settlements }, now);
+    const periods = dashboardPeriods({ data, salesTransactions, settlements, settlementFeeShares }, now);
 
     // Inventory snapshot
     const devices = data.filter(i => kindOf(i) === 'device');

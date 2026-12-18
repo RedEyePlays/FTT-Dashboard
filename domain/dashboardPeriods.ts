@@ -1,7 +1,7 @@
 import { InventoryItem, SalesTransaction, Settlement } from '../types';
 import { isRecognizedSale } from './reports';
 import { kindOf } from './inventory';
-import { settlementFeeIncome } from './dropoffs';
+import { SettlementFeeShares, settlementFeeIncome } from './dropoffs';
 import { toISODate, shiftISODate } from './dates';
 
 /**
@@ -49,6 +49,15 @@ export interface DashboardPeriodInput {
    * short by the day's fee income. See `settlementsIncluded`.
    */
   settlements?: Settlement[];
+  /**
+   * One store's share of each settlement's fees, by settlement id.
+   *
+   * ABSENT MEANS THE COMBINED BOOKS, which read `totalFees` exactly as they
+   * always did. Present, it is the store-scoped split — a fee is earned where
+   * the device was taken in, not where the buyer settled up. Built by the
+   * scope layer (domain/storeScope.ts); nothing here knows what a location is.
+   */
+  settlementFeeShares?: SettlementFeeShares;
 }
 
 /** One dated money event. Revenue and profit move independently — see below. */
@@ -112,7 +121,7 @@ export function periodEvents(input: DashboardPeriodInput): PeriodEvent[] {
   // Legacy (pre-financing-rework) settlements are included on the same terms;
   // `settlementFeeIncome` already handles both record shapes.
   (settlements || []).forEach(s => {
-    const fee = settlementFeeIncome([s]);
+    const fee = settlementFeeIncome([s], input.settlementFeeShares);
     if (fee !== 0 && s.date) events.push({ date: s.date, revenue: 0, profit: fee });
   });
 
