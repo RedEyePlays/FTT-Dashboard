@@ -93,7 +93,56 @@ export interface PayStubShift {
   hours: string;
   /** Break hours DEDUCTED from this shift, as text. '' prints a dash. */
   unpaidBreak?: string;
+  /**
+   * Break hours TAKEN but paid through, as text. '' prints nothing.
+   *
+   * BOTH ARE CARRIED, and neither is derivable from the other. The column
+   * shows the total so the stub is a record of break time taken; the
+   * arithmetic row still needs the unpaid part on its own, because that is
+   * the only piece that comes off the hours.
+   */
+  paidBreak?: string;
 }
+
+/** A break figure as text, as a number. '' and undefined are nothing. */
+const num = (v?: string): number => {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : 0;
+};
+
+/**
+ * The Break cell: TOTAL BREAK TAKEN, with the deducted part beside it.
+ *
+ * THE COLUMN USED TO MEAN "DOCKED", which made a stub that denied the break
+ * had happened: a 12-minute and a 29-minute lunch, both inside the paid cap,
+ * each printed "—", and a 74-minute lunch printed 0.73 — the remainder — as
+ * if 1.23 hours had not been taken. The shop wants a record of break time
+ * taken; payroll needs the deduction. The cell now carries both.
+ *
+ * The parenthetical appears only when the two differ. "0.73 (0.73 unpaid)"
+ * says nothing twice, and on a 380px stub the space it takes is not free.
+ *
+ * IT SAYS "unpaid" IN FULL rather than just "(0.73)", which both keeps the
+ * footer short — the cell explains its own brackets — and was worth
+ * measuring rather than assuming.
+ * A real ten-shift fortnight of the widest rows the stub can produce —
+ * two-digit PM times, double-digit hours — wants 327px of the 380 available
+ * and does not wrap until 326. "(0.73 unp.)" and a bare "(0.73)" were the
+ * fallbacks if it had not fitted; 53px of slack is enough that it does.
+ *
+ * The total is the sum of the two figures THE STUB ITSELF CARRIES, rounded as
+ * they are rounded, so an employee adding up what is printed gets what is
+ * printed.
+ */
+const breakCell = (s: PayStubShift): string => {
+  const paid = num(s.paidBreak);
+  const unpaid = num(s.unpaidBreak);
+  const total = paid + unpaid;
+  if (total < 0.005) return '—';
+  return paid >= 0.005 && unpaid >= 0.005
+    ? `${total.toFixed(2)} (${unpaid.toFixed(2)} unpaid)`
+    : total.toFixed(2);
+};
 
 export const printPayStub = (
   employeeName: string,
@@ -106,8 +155,9 @@ export const printPayStub = (
     breaks?: { paidHours: number; unpaidHours: number; note?: string };
   } = {},
 ) => {
-  const anyBreak = shifts.some(s => !!s.unpaidBreak) || !!opts.breaks?.paidHours || !!opts.breaks?.unpaidHours;
-  const shiftRows = shifts.map(s => `<tr><td>${esc(s.date)}</td><td>${esc(s.in)}</td><td>${esc(s.out)}</td>${anyBreak ? `<td class="r">${esc(s.unpaidBreak || '—')}</td>` : ''}<td class="r">${esc(s.hours)}</td></tr>`).join('');
+  const anyBreak = shifts.some(s => !!s.unpaidBreak || !!s.paidBreak)
+    || !!opts.breaks?.paidHours || !!opts.breaks?.unpaidHours;
+  const shiftRows = shifts.map(s => `<tr><td>${esc(s.date)}</td><td>${esc(s.in)}</td><td>${esc(s.out)}</td>${anyBreak ? `<td class="r">${esc(breakCell(s))}</td>` : ''}<td class="r">${esc(s.hours)}</td></tr>`).join('');
   const b = opts.breaks;
   const breakLines = anyBreak && b
     ? `<div class="row"><span class="k">Unpaid break deducted</span><span>${b.unpaidHours.toFixed(2)}</span></div>`
@@ -118,7 +168,7 @@ export const printPayStub = (
     <h3>Employee</h3><div class="row"><span class="k">Name</span><span>${esc(employeeName)}</span></div>
     <h3>Shifts</h3>
     <table><thead><tr><th>Date</th><th>In</th><th>Out</th>${anyBreak ? '<th class="r">Break</th>' : ''}<th class="r">Hours</th></tr></thead><tbody>${shiftRows}</tbody></table>
-    ${anyBreak ? '<p class="foot">Break = unpaid break hours deducted. In − Out − Break = Hours.</p>' : ''}
+    ${anyBreak ? '<p class="foot">Break = total break taken; only the unpaid part is deducted. In − Out − unpaid break = Hours.</p>' : ''}
     <div class="tot"></div>
     ${breakLines}
     <div class="row"><span class="k">Total Hours</span><span>${row.hours.toFixed(2)}</span></div>

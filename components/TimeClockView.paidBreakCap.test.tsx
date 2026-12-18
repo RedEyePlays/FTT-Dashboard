@@ -219,6 +219,50 @@ describe('the payroll CSV carries the same break figures as the stub', () => {
   });
 });
 
+describe('the printed stub says what break was TAKEN', () => {
+  /** Click the printer button for sanchit and give back the stub's HTML. */
+  const printStub = (entries: TimeEntry[], rule: PaidBreakPolicy | [] = CAP30) => {
+    let written = '';
+    vi.spyOn(window, 'open').mockReturnValue({
+      document: { write: (x: string) => { written += x; }, close: () => {} },
+      focus: () => {}, print: () => {}, close: () => {},
+    } as unknown as Window);
+    const v = mount(entries, { paidBreakRule: rule });
+    setValue(v.host.querySelector('select') as HTMLSelectElement, String(PERIOD_INDEX));
+    click(v.host.querySelector('button[title="Print pay stub"]')!);
+    return written;
+  };
+
+  it('A FULLY PAID LUNCH IS A FIGURE, NOT A DASH', () => {
+    // The bug, end to end from the button the owner actually presses:
+    // nothing was docked, so the stub printed "—" and read as though no
+    // break had been taken at all.
+    const html = printStub([shift([brk({ id: 'b1', start: at(12), end: at(12, 20) })])]);
+    expect(html).toContain('<td class="r">0.33</td>');
+    expect(html).not.toContain('<td class="r">—</td>');
+    expect(html).toContain('<td class="r">8.00</td>');     // nothing came off
+  });
+
+  it('and a capped one shows the total with the deduction beside it', () => {
+    // 90 minutes taken, 30 paid: 1.50 total, 1.00 off, 7.00 left of 8.
+    const html = printStub([shift([brk({ id: 'b1', start: at(12), end: at(13, 30) })])]);
+    expect(html).toContain('<td class="r">1.50 (1.00 unpaid)</td>');
+    expect(html).toContain('<td class="r">7.00</td>');
+    expect(html).toContain('In − Out − unpaid break = Hours.');
+  });
+
+  it('A SHIFT WITH NO BREAK PRINTS NO BREAK COLUMN AT ALL', () => {
+    // Both figures are empty strings, not "0.00" — the threshold is what
+    // keeps them empty, and `anyBreak` reads them as text. A zero written
+    // out would put an all-dashes column on every stub in a shop that never
+    // punches breaks.
+    const html = printStub([shift()], LUNCH_PAID);
+    expect(html).toContain('8.00');
+    expect(html).not.toContain('<th class="r">Break</th>');
+    expect(html).not.toContain('unpaid)');
+  });
+});
+
 /* ======================================================================== *
  * THE KIOSK
  * ======================================================================== */

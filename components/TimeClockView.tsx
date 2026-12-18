@@ -1258,6 +1258,11 @@ const PayrollSummary: React.FC<{
           date: toISODate(e.clockIn), in: fmtTime(e.clockIn), out: e.clockOut ? fmtTime(e.clockOut) : '—',
           hours: h.worked.toFixed(2),
           unpaidBreak: h.unpaidBreak >= 0.005 ? h.unpaidBreak.toFixed(2) : '',
+          // THE PAID PART TOO, so the Break column can show the time TAKEN
+          // rather than only the time docked. A fully-paid lunch used to
+          // print "—", which read as "no break", and `h.paidBreak` was
+          // already sitting here being thrown away.
+          paidBreak: h.paidBreak >= 0.005 ? h.paidBreak.toFixed(2) : '',
         };
       });
     const periodShifts = entries.filter(e => e.userId === userId && e.clockIn >= period.start && e.clockIn < period.end);
