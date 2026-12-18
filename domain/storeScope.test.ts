@@ -6,9 +6,11 @@ import {
 import { profitAndLoss, ProfitLossInput } from './reports';
 import { DEFAULT_EXPENSE_CATEGORIES } from './expenses';
 import { computeAnalytics, presetRange } from './analytics';
+import { dashboardPeriods } from './dashboardPeriods';
 import {
   ALL_STORES_CAVEAT, ALL_STORES_LABEL, ALL_STORES_SCOPE, EXPENSE_STORE_REQUIRED, SCOPE_CAVEAT,
   canUseScope, companyExpenses, expenseNeedsStore, expenseScopeOptions, inTransitNote,
+  scopeSettlementFeeShares,
   inTransitValue, isAllStores, recordStore, resolveScope, saleStore, scopeAnalyticsInput,
   scopeBonuses, scopeCaveat, scopeExpenses, scopeHeading, scopeLabel, scopePayPeriods,
   scopeProfitLossInput, indexInventory, untaggedExpenses, visibleScopesFor,
@@ -641,11 +643,11 @@ describe('inventoryAtStore — the grid’s filter', () => {
 
 describe('a settlement collected at one shop for devices taken in at both', () => {
   const drops: DropOff[] = [
-    { id: 'd1', buyerId: 'r1', deviceName: 'A', purchasePrice: 300, paidBy: 'store', dropOffFee: 20,
+    { id: 'd1', buyerId: 'r1', item: 'A', imei: '', sellerName: '', sellerContact: '', purchasePrice: 300, paidBy: 'store', dropOffFee: 20,
       dateDropped: '2026-07-01', status: 'accepted', notes: '', locationId: BRAMPTON },
-    { id: 'd2', buyerId: 'r1', deviceName: 'B', purchasePrice: 200, paidBy: 'store', dropOffFee: 15,
+    { id: 'd2', buyerId: 'r1', item: 'B', imei: '', sellerName: '', sellerContact: '', purchasePrice: 200, paidBy: 'store', dropOffFee: 15,
       dateDropped: '2026-07-01', status: 'accepted', notes: '', locationId: BRAMPTON },
-    { id: 'd3', buyerId: 'r1', deviceName: 'C', purchasePrice: 250, paidBy: 'store', dropOffFee: 25,
+    { id: 'd3', buyerId: 'r1', item: 'C', imei: '', sellerName: '', sellerContact: '', purchasePrice: 250, paidBy: 'store', dropOffFee: 25,
       dateDropped: '2026-07-01', status: 'accepted', notes: '', locationId: MISSY },
   ];
   const mixed = settle({
@@ -702,6 +704,74 @@ describe('a settlement collected at one shop for devices taken in at both', () =
     expect(fee(BRAMPTON)).toBe(35);
     expect(fee(MISSY)).toBe(13.5);
     expect(fee(BRAMPTON) + fee(MISSY)).toBe(48.5);
+  });
+
+  it('THE ANALYTICS TILES SPLIT IT THE SAME WAY', () => {
+    // Four surfaces report fee income — the P&L, the analytics tiles, the
+    // daily history chart and the dashboard cards. Each one is wired
+    // separately, so each one is pinned separately: a figure that is right in
+    // three places and wrong in the fourth is worse than one that is wrong
+    // everywhere, because nobody knows which to believe.
+    const tile = (scope: string) => computeAnalytics(
+      presetRange('month', new Date('2026-07-15').getTime()),
+      scopeAnalyticsInput(
+        { salesTransactions: [], repairs: [], inventory: [], customers: [],
+          auditLogs: [], activity: [], settlements: [mixed] },
+        scope, withDrops,
+      ),
+      new Date('2026-07-15').getTime(),
+    ).deviceBuyerFeeIncome;
+    expect(tile(BRAMPTON)).toBe(35);
+    expect(tile(MISSY)).toBe(25);
+  });
+
+  it('AND THE DAILY HISTORY AGREES WITH THE TILE ABOVE IT', () => {
+    const at = (scope: string) => computeAnalytics(
+      presetRange('month', new Date('2026-07-15').getTime()),
+      scopeAnalyticsInput(
+        { salesTransactions: [], repairs: [], inventory: [], customers: [],
+          auditLogs: [], activity: [], settlements: [mixed] },
+        scope, withDrops,
+      ),
+      new Date('2026-07-15').getTime(),
+    );
+    for (const [scope, want] of [[BRAMPTON, 35], [MISSY, 25]] as const) {
+      const a = at(scope);
+      const day = a.revenueSeries.find(d => d.date === '07-05');
+      expect(day?.profit).toBe(want);
+      expect(a.deviceBuyerFeeIncome).toBe(want);
+    }
+  });
+
+  it('and the CATEGORY COUNT follows the money, not the calendar', () => {
+    // "Device Buyer Fees — 2 settlements" beside a figure only one of them
+    // contributed to is how somebody stops trusting the screen.
+    const bramOnlyRun = settle({ id: 's-other', date: '2026-07-06',
+      locationId: BRAMPTON, dropOffIds: ['d1'], totalFees: 20 });
+    const cat = (scope: string) => computeAnalytics(
+      presetRange('month', new Date('2026-07-15').getTime()),
+      scopeAnalyticsInput(
+        { salesTransactions: [], repairs: [], inventory: [], customers: [],
+          auditLogs: [], activity: [], settlements: [mixed, bramOnlyRun] },
+        scope, withDrops,
+      ),
+      new Date('2026-07-15').getTime(),
+    ).categories.find(c => c.name === 'Device Buyer Fees');
+
+    // Brampton earned on both runs; Mississauga only on the mixed one.
+    expect(cat(BRAMPTON)?.count).toBe(2);
+    expect(cat(MISSY)?.count).toBe(1);
+    expect(cat(MISSY)?.profit).toBe(25);
+  });
+
+  it('THE DASHBOARD CARDS SPLIT IT TOO', () => {
+    const card = (scope: string) => dashboardPeriods({
+      data: [], salesTransactions: [], settlements: [mixed],
+      settlementFeeShares: scopeSettlementFeeShares([mixed], drops, scope, BRAMPTON),
+    }, new Date('2026-07-05T12:00:00Z')).today.profit;
+    expect(card(BRAMPTON)).toBe(35);
+    expect(card(MISSY)).toBe(25);
+    expect(card(BRAMPTON) + card(MISSY)).toBe(60);
   });
 
   it('A SHOP WITH NOTHING OF ITS OWN SEES NOTHING, not a share of somebody else\u2019s', () => {

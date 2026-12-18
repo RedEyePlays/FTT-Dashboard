@@ -30,7 +30,7 @@ const BRAMPTON = 'loc-brampton';
 const MISSISSAUGA = 'loc-mississauga';
 
 const dropOff = (p: Partial<DropOff> & { id: string }): DropOff => ({
-  id: p.id, buyerId: 'buyer-1', deviceName: 'iPhone 13', purchasePrice: 200,
+  id: p.id, buyerId: 'buyer-1', item: 'iPhone 13', imei: '', sellerName: '', sellerContact: '', purchasePrice: 200,
   paidBy: 'store', dropOffFee: 20, dateDropped: '2026-12-01', status: 'accepted',
   notes: '', ...p,
 } as DropOff);

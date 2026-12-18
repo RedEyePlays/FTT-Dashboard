@@ -4,7 +4,7 @@ import { doc, getDoc } from 'firebase/firestore';
 import {
   InventoryItem, Note, Task, DeviceBuyer, DropOff, Settlement, Customer, SalesTransaction,
   ActivityEntry, AppUser, WorkspaceInvite, AuditEntry, Repair, RepairBatch, PcBuild, TimeEntry, PayPeriodPaid, PayPeriodApproval, CashReconciliation, StaffNote,
-  Expense, RecurringExpense, StaffBonus, KioskStaff, Receipt, Location, InventoryTransfer, Offer,
+  Expense, RecurringExpense, StaffBonus, KioskStaff, Receipt, Location, InventoryTransfer, InterStoreTransfer, Offer,
 } from '../types';
 import { decryptData } from '../services/security';
 import { AppSettings, mergeSettings } from '../domain/settings';
@@ -71,6 +71,7 @@ export function useWorkspaceData() {
   // workspace, and empty until somebody sends something.
   const [transfers, setTransfers] = useState<InventoryTransfer[]>([]);
   const [offers, setOffers] = useState<Offer[]>([]);
+  const [interStoreTransfers, setInterStoreTransfers] = useState<InterStoreTransfer[]>([]);
   // Website orders that arrived with nothing on the shelf to fill them
   // (functions/src/shopifyOrders.ts). Empty in every workspace that has not
   // turned the Shopify integration on, which is all of them until somebody
@@ -306,6 +307,15 @@ export function useWorkspaceData() {
       // have not been deployed yet must not have its till and inventory
       // blanked over a collection that is empty until somebody quotes a buyer.
       subscribeCollection<Offer>(wsId, 'offers', setOffers, onErrFor('offers')),
+      // CASH CARRIED BETWEEN THE STORES (domain/interStore.ts). Core rather
+      // than deferred because it is read beside the drawer count, and the
+      // position it settles is wrong by a whole settlement's principal until
+      // it arrives. OPTIONAL (onErrFor) like the collections above: a
+      // workspace whose rules have not been deployed yet must not have its
+      // till blanked over a collection that is empty until the owner carries
+      // an envelope between the shops.
+      subscribeCollection<InterStoreTransfer>(wsId, 'interStoreTransfers', setInterStoreTransfers,
+        onErrFor('interStoreTransfers')),
       // UNFULFILLABLE WEBSITE ORDERS (domain/alerts.ts). Core rather than
       // deferred because it is an alert — the whole point is that somebody
       // standing in the shop sees it within the minute, not that the owner
@@ -448,7 +458,7 @@ export function useWorkspaceData() {
     // collections
     devices, accessories, data, notes, setNotes, tasks, setTasks,
     deviceBuyers, dropOffs, settlements, settlementsLoaded, customers, salesTransactions,
-    repairs, repairBatches, pcBuilds, locations, transfers, offers, shopifyOrderAlerts, timeEntries, payPeriods, payPeriodApprovals, staffBonuses, kioskStaff, cashReconciliations, staffNotes,
+    repairs, repairBatches, pcBuilds, locations, transfers, offers, interStoreTransfers, shopifyOrderAlerts, timeEntries, payPeriods, payPeriodApprovals, staffBonuses, kioskStaff, cashReconciliations, staffNotes,
     expenses, recurringExpenses, receipts,
     skuCounters, setSkuCounters, activityLog, lastBackup, settings,
     // connection status

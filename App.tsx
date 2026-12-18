@@ -44,7 +44,7 @@ const PcBuildsView = lazy(() => import('./components/PcBuildsView').then(m => ({
 // Lazy like every other route: the Firebase Storage SDK and the image
 // resizing only load for the people who actually scan receipts.
 const ReceiptsView = lazy(() => import('./components/ReceiptsView').then(m => ({ default: m.ReceiptsView })));
-import { InventoryItem, ViewState, Note, Task, AppData, ChatMessage, DeviceBuyer, DropOff, Settlement, ItemKind, DeviceType, ActivityEntry, Customer, WorkspaceInvite, Role, Permission, Repair, RepairBatch, TimeEntry, PayPeriodPaid, PayPeriodApproval, BreakReason, SalesTransaction, CashReconciliation, StaffNote, BalancePayment, Expense, RecurringExpense, RefundSplit, StaffBonus, KioskStaff, CashDrawerEntry, AppUser, PcBuild, Receipt, ReceiptEntered, InventoryTransfer , Offer, CatchUpTreatment } from './types';
+import { InventoryItem, ViewState, Note, Task, AppData, ChatMessage, DeviceBuyer, DropOff, Settlement, ItemKind, DeviceType, ActivityEntry, Customer, WorkspaceInvite, Role, Permission, Repair, RepairBatch, TimeEntry, PayPeriodPaid, PayPeriodApproval, BreakReason, SalesTransaction, CashReconciliation, StaffNote, BalancePayment, Expense, RecurringExpense, RefundSplit, StaffBonus, KioskStaff, CashDrawerEntry, AppUser, PcBuild, Receipt, ReceiptEntered, InventoryTransfer, InterStoreTransfer, Offer, CatchUpTreatment } from './types';
 import { skuPrefix, nextSku } from './services/sku';
 import { BUILD_STATUS_LABEL, buildToInventoryItem } from './domain/pcBuild';
 import { REPAIR_PREFIX, BATCH_PREFIX, applyTechEdit, techUpdateAuditPlan, repairSalePrefill, completeRepair, completeRepairSale, dateToEpochMs, isRepairOpen, flagDeviceForRepair, restoredDeviceStatus } from './domain/repairs';
@@ -189,7 +189,7 @@ const App: React.FC = () => {
     user, isLoadingAuth, authError, setAuthError,
     appUser, roleLoading, workspaceId, workspaceUsers, invites, auditLogs, loadMoreAuditLogs, auditHasMore,
     data, notes, setNotes, tasks, setTasks,
-    deviceBuyers, dropOffs, settlements, settlementsLoaded, salesTransactions, customers, repairs, repairBatches, pcBuilds,
+    deviceBuyers, dropOffs, settlements, settlementsLoaded, interStoreTransfers, salesTransactions, customers, repairs, repairBatches, pcBuilds,
     timeEntries, payPeriods, payPeriodApprovals, staffBonuses, kioskStaff, cashReconciliations, staffNotes, expenses, recurringExpenses,
     skuCounters, setSkuCounters, activityLog, lastBackup, settings, receipts, locations, transfers, offers, shopifyOrderAlerts,
     dbLoading, dbError, reconnect, refusedCollections, enableExtendedData, enableCashData,
@@ -3769,6 +3769,27 @@ const App: React.FC = () => {
   const handleSaveOffer = (offer: Offer) => {
     if (uid && allow('sales.complete')) saveItem(uid, 'offers', offer);
   };
+  /**
+   * RECORD THAT CASH WAS PHYSICALLY CARRIED BETWEEN THE STORES.
+   *
+   * The POSITION is derived from the settlements (domain/interStore.ts) and is
+   * never stored. This is the opposite — an event nothing can recompute, and
+   * the only thing that clears a position.
+   *
+   * EXPLICIT AND AUDITED, never automatic, and it TOUCHES NO DRAWER. Both
+   * tills already count correctly; what was wrong is which one the notes were
+   * in, and that is fixed by a person with an envelope, not by this function.
+   * Owner only, matching firestore.rules.
+   */
+  const handleRecordInterStoreTransfer = async (t: Omit<InterStoreTransfer, 'id'>) => {
+    if (!uid || appUser?.role !== 'owner') return;
+    const record: InterStoreTransfer = {
+      ...t, id: newId(),
+      recordedBy: appUser.id, recordedByEmail: appUser.email, recordedAt: Date.now(),
+    };
+    await saveItem(uid, 'interStoreTransfers', record);
+    audit('interStore.transfer', 'interStoreTransfer', record.id, undefined, record);
+  };
   const handleDeleteOffer = (id: string) => {
     if (uid && appUser?.role === 'owner') void deleteItem(uid, 'offers', id);
   };
@@ -4157,7 +4178,9 @@ const App: React.FC = () => {
             // Reconciliation (and, if granted, Expenses) tab — never a coarse
             // permission standing in as a proxy for profit visibility.
             (allow('cash.reconcile') || allow('reports.profit.summary'))
-              ? <ReportsView salesTransactions={salesTransactions} cashReconciliations={cashReconciliations} storeDrawers={storeDrawers} storeLabel={storeLabel} cashSalesFor={storeCashSalesFor} inventory={data} payPeriods={payPeriods} staffBonuses={visibleBonuses(staffBonuses, { id: appUser?.id || '', canViewPayroll: allow('payroll.manage') })} settlements={settlements} dropOffs={dropOffs} deviceBuyers={deviceBuyers} onSaveReconciliation={handleSaveReconciliation} booksStartDate={settings.operations.booksStartDate} paidBreakRule={paidBreakRule} defaultOpeningFloat={settings.operations.openingFloatDefault}
+              ? <ReportsView salesTransactions={salesTransactions} cashReconciliations={cashReconciliations} storeDrawers={storeDrawers} storeLabel={storeLabel} cashSalesFor={storeCashSalesFor} inventory={data} payPeriods={payPeriods} staffBonuses={visibleBonuses(staffBonuses, { id: appUser?.id || '', canViewPayroll: allow('payroll.manage') })} settlements={settlements} dropOffs={dropOffs} interStoreTransfers={interStoreTransfers}
+                  onRecordInterStoreTransfer={appUser?.role === 'owner' ? handleRecordInterStoreTransfer : undefined}
+                  deviceBuyers={deviceBuyers} onSaveReconciliation={handleSaveReconciliation} booksStartDate={settings.operations.booksStartDate} paidBreakRule={paidBreakRule} defaultOpeningFloat={settings.operations.openingFloatDefault}
                   repairs={repairs} customers={customers} auditLogs={auditLogs} activity={activityLog} timeEntries={timeEntries} users={workspaceUsers}
                   expenses={expenses} expenseCategories={settings.expenses.categories}
                   canAddExpense={allow('expenses.add')} canViewAllExpenses={allow('expenses.viewAll')}
