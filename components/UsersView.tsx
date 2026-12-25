@@ -14,6 +14,7 @@ import {
   pendingMoveFor, payGroupHistoryForDisplay, catchUpPeriod, foldedPeriod, DEFAULT_CATCH_UP,
 } from '../domain/payGroups';
 import { PayCycle, toISODate } from '../domain/timeclock';
+import { lastDayInRange } from '../domain/shopTime';
 import { activeLocations, permittedLocations, LOCATION_ACCESS_NOT_PAYROLL } from '../domain/locations';
 import { kioskStoreIssue, KIOSK_STORE_ISSUE_MESSAGE } from '../domain/kiosk';
 
@@ -419,6 +420,37 @@ const PayGroupControl: React.FC<{
   };
 
   const fmt = (ms: number) => toISODate(ms);
+  /**
+   * The last day a half-open period actually covers — never
+   * `fmt(end - 86_400_000)`. A flat 24-hour step is not a calendar day on the
+   * two days a year when a day is 23 or 25 hours long, and it printed a
+   * 6-day range under a sentence that said seven.
+   *
+   * NO SHOP ZONE IS PASSED, AND THAT IS DELIBERATE — it is the one thing on
+   * this screen that looks like an oversight and is not.
+   *
+   * These timestamps are not instants that happen to fall on a date; they ARE
+   * calendar dates, built as local midnight from an ISO string
+   * (`catchUpPeriod`'s `Date.parse(\`${effectiveFrom}T00:00:00\`)`), and read
+   * back with `toISODate`, which reads the same device clock. The two cancel:
+   * the dialog shows the same dates on a laptop in Toronto, Vancouver or
+   * Dubai, and — the part that matters — the SAME dates as the payroll record
+   * these periods are keyed by (`userPeriodKey` → `toISODate(p.start)`).
+   *
+   * Rendering them in the shop's zone instead would break that. On a
+   * Vancouver device a Toronto shop's catch-up period would print as ending
+   * 2026-03-09 while its own record is keyed `__2026-03-02__catchup` and the
+   * period really ends on the 8th. Making this screen genuinely shop-zoned
+   * means anchoring the period maths and the record key in the shop's zone
+   * together, which is a migration of stored keys, not a formatter change.
+   * See the PR description.
+   */
+  const lastDay = (endMs: number) => lastDayInRange(endMs);
+  /**
+   * UNCHANGED, AND CHECKED RATHER THAN ASSUMED. Rounding is what makes this
+   * survive DST: a 7-day span across the spring-forward day is 6 days and 23
+   * hours, which rounds to 7. A test pins it rather than trusting the comment.
+   */
   const dayCount = (a: number, b: number) => Math.round((b - a) / 86_400_000);
 
   return (
@@ -471,7 +503,7 @@ const PayGroupControl: React.FC<{
                 The {dayCount(gap.start, gap.end)} days between the two schedules
               </p>
               <p className="text-xs text-slate-600 dark:text-slate-300">
-                {fmt(gap.start)} → {fmt(gap.end - 86_400_000)} falls between their last {PAY_GROUP_LABEL[current]} period
+                {fmt(gap.start)} → {lastDay(gap.end)} falls between their last {PAY_GROUP_LABEL[current]} period
                 and their first {PAY_GROUP_LABEL[target]} one. Those hours are paid once, whichever option you pick.
               </p>
               {/* NO DOLLAR FIGURE HERE, DELIBERATELY. The gap is in the
@@ -485,8 +517,8 @@ const PayGroupControl: React.FC<{
               </p>
 
               {([
-                { mode: 'separate' as const, title: 'Pay it as a short catch-up period', detail: `Its own period, ${fmt(gap.start)} → ${fmt(gap.end - 86_400_000)}. Every period keeps its normal length.` },
-                { mode: 'folded' as const, title: `Fold it into their first ${PAY_GROUP_LABEL[target]} period`, detail: `One period of ${dayCount(folded.start, folded.end)} days, ${fmt(folded.start)} → ${fmt(folded.end - 86_400_000)}, instead of a separate short one.` },
+                { mode: 'separate' as const, title: 'Pay it as a short catch-up period', detail: `Its own period, ${fmt(gap.start)} → ${lastDay(gap.end)}. Every period keeps its normal length.` },
+                { mode: 'folded' as const, title: `Fold it into their first ${PAY_GROUP_LABEL[target]} period`, detail: `One period of ${dayCount(folded.start, folded.end)} days, ${fmt(folded.start)} → ${lastDay(folded.end)}, instead of a separate short one.` },
               ]).map(o => (
                 <label key={o.mode} className={`block p-2 rounded-lg border cursor-pointer ${catchUp === o.mode ? 'border-indigo-400 bg-indigo-50/60 dark:bg-indigo-900/20' : 'border-slate-200 dark:border-slate-700'}`}>
                   <span className="flex items-start gap-2">
