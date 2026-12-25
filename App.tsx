@@ -84,7 +84,7 @@ import {
   saveStaffBonus, deleteStaffBonus,
   saveExpense, saveReceipt, deleteReceipt, deleteExpense, saveRecurringExpense, deleteRecurringExpense,
 } from './services/firestoreDb';
-import { decideAutoInventory, autoInventoryPurchaseDrawerEffect, autoInventoryCandidate, unappliedOnAttach, AutoInventoryNotice } from './domain/autoInventory';
+import { decideAutoInventory, autoInventoryPurchaseDrawerEffect, autoInventoryCandidate, missingForSale, shouldEvaluateAutoInventory, unappliedOnAttach, AutoInventoryNotice } from './domain/autoInventory';
 import { buildQuickPurchaseItem, quickPurchaseDrawerEffect } from './domain/quickPurchase';
 import type { QuickPurchaseSaveInput } from './components/QuickPurchaseView';
 import { listingPlatformsLabel } from './domain/listing';
@@ -3246,7 +3246,29 @@ const App: React.FC = () => {
     // Set when the auto-inventory path above already wrote the device's
     // in-repair flag, so the generic flag below doesn't write it twice.
     let inventoryFlagged = false;
-    if (isNew && next.type === 'wholesale' && next.batchId && !next.inventoryId) {
+    /**
+     * WHY THIS IS NO LONGER ONLY `isNew`.
+     *
+     * "Bought From never shows up in Inventory" turned out not to be a broken
+     * write at all — the record was usually never created. The add-to-
+     * inventory box defaults on inside a private batch and the IMEI is
+     * normally scanned AFTER the first save, so the first save decided
+     * `noIdentifier`, said so once, and never looked again: scanning the IMEI
+     * a minute later did nothing, for the lifetime of the ticket.
+     *
+     * The invariant that was documented here is "a ticket's inventory link,
+     * once resolved, is fixed for its lifetime", and that still holds — the
+     * guard is `!next.inventoryId`, so a ticket that HAS a record is never
+     * re-evaluated. Nothing was resolved for a ticket that has none, so
+     * asking again when it is saved with an identifier is what the box
+     * promised in the first place.
+     *
+     * An old ticket in this state gets its record the next time somebody
+     * saves it. If the owner already added the device by hand, the IMEI
+     * matches and it ATTACHES rather than duplicating — which is exactly
+     * what the IMEI index exists to guarantee.
+     */
+    if (shouldEvaluateAutoInventory(next, isNew)) {
       const batch = repairBatchesRef.current.find(b => b.id === next.batchId);
       const decision = decideAutoInventory(batch, next.wantsAutoInventory, next.imei, dataRef.current);
       if (decision.action === 'invalidImei') {
@@ -3257,13 +3279,22 @@ const App: React.FC = () => {
         // toggle defaults on inside a private batch, so every ticket saved
         // before the IMEI is scanned lands here. Worded as what happened and
         // what to do about it rather than as a failure — the ticket saved
-        // fine, and this path is never re-evaluated after creation, so "add
-        // it by hand" is the honest instruction.
-        notice = {
-          kind: 'warning',
-          message: 'Ticket saved. It was not added to inventory: a device needs an IMEI or serial to have its own '
-            + 'inventory record, and none was entered. Add the device in Inventory by hand if you need it there.',
-        };
+        // fine, and the ticket now keeps asking (shouldEvaluateAutoInventory),
+        // so "scan it and save again" is the honest instruction. It used to
+        // be "add it by hand", because this was the ticket's only chance.
+        // SAID ONCE, ON THE SAVE THAT CREATED THE TICKET. It is still true on
+        // every later save, but repeating it each time somebody edits an old
+        // ticket is nagging, and the instruction has changed: the ticket now
+        // keeps trying, so scanning the IMEI later is the fix rather than
+        // adding the device by hand.
+        if (isNew) {
+          notice = {
+            kind: 'warning',
+            message: 'Ticket saved. It was not added to inventory yet: a device needs an IMEI or serial to have its '
+              + 'own inventory record, and none was entered. Scan or type it on this ticket and save again, and the '
+              + 'device will be added then.',
+          };
+        }
       } else if (decision.action === 'blockedClaimed') {
         return { kind: 'blocked', message: `This IMEI/serial matches an inventory record (${decision.match.sku || decision.match.item}) that is already ${decision.match.deviceStatus === 'sold' ? 'sold' : 'reserved for a customer'} — it can't be auto-attached to a new ticket. Double-check the IMEI/serial, or resolve the existing record first.` };
       } else if (decision.action === 'create' || decision.action === 'attach') {
@@ -3299,7 +3330,7 @@ const App: React.FC = () => {
         if (result.action === 'create') {
           next.inventoryAutoCreated = true;
           inventoryFlagged = true; // the created record is born 'pending_repair'
-          notice = { kind: 'created', sku: result.item.sku || '' };
+          notice = { kind: 'created', sku: result.item.sku || '', missingForSale: missingForSale(next) };
           // Real cash left the drawer right now if this device's cost came out
           // of store cash — mirrors the drop-off accept fix's drawer-effect
           // pattern. Only fires for the ticket that actually creates the

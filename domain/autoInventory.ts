@@ -203,6 +203,57 @@ export function autoInventoryPurchaseDrawerEffect(
  * it collected is carried. A laptop never has a condition to carry because it
  * is never asked for one.
  */
+/**
+ * SHOULD THIS SAVE ASK THE AUTO-INVENTORY QUESTION AT ALL?
+ *
+ * IT USED TO BE "ONLY ON THE FIRST SAVE", and that is what made "Bought From
+ * never shows up in Inventory" look like a broken write when it was not. The
+ * add-to-inventory box defaults on inside a private batch and the IMEI is
+ * normally scanned AFTER the first save, so the first save decided
+ * `noIdentifier`, said so once, and never looked again — scanning the IMEI a
+ * minute later did nothing, for the lifetime of the ticket. No record was
+ * ever created, so there was nothing for `boughtFrom` to be missing from.
+ *
+ * THE INVARIANT IS UNCHANGED. "A ticket's inventory link, once resolved, is
+ * fixed for its lifetime" is `!inventoryId`, and it is still the first thing
+ * asked: a ticket that HAS a record is never re-evaluated, so no device is
+ * created twice and no link ever moves. Nothing was resolved for a ticket
+ * that has none, which is why asking again is not a second answer to a
+ * question already answered.
+ *
+ * A ticket that opted OUT is never asked again either — `wantsAutoInventory`
+ * is the opt-in, and a later save must not act on a box nobody ticked.
+ */
+export function shouldEvaluateAutoInventory(
+  r: Pick<Repair, 'type' | 'batchId' | 'inventoryId' | 'wantsAutoInventory'>,
+  isNew: boolean,
+): boolean {
+  if (r.type !== 'wholesale' || !r.batchId) return false;
+  if (r.inventoryId) return false;                  // already resolved, for good
+  return isNew || !!r.wantsAutoInventory;
+}
+
+/**
+ * THE ISSUE DESCRIPTION, AS THE INVENTORY RECORD'S NOTES.
+ *
+ * `notes` was a hardcoded empty string, so what the tech typed as the problem
+ * — the one piece of free text describing the device's actual state — stopped
+ * at the ticket. Whoever picked the device up in Inventory later saw a record
+ * with nothing on it.
+ *
+ * PREFIXED, so its origin is obvious. A note that appears on an inventory
+ * record with no provenance reads as something somebody typed in Inventory,
+ * and the next person edits or deletes it on that basis. "Intake:" says where
+ * it came from in one word.
+ *
+ * A blank issue leaves notes empty rather than a stray "Intake:" with nothing
+ * after it — an empty label is worse than an empty field.
+ */
+export function intakeNotes(issue: string | undefined): string {
+  const text = (issue || '').trim();
+  return text ? `Intake: ${text}` : '';
+}
+
 export function autoInventoryCandidate(
   r: Repair,
   ctx: { id: string; sku: string; normalized: string; todayISO: string },
@@ -216,7 +267,10 @@ export function autoInventoryCandidate(
     // came from.
     boughtFrom: r.boughtFrom || '',
     purchaseCost: r.purchaseCost || 0, repairCost: 0,
-    soldDate: '', soldTo: '', salePrice: 0, notes: '',
+    soldDate: '', soldTo: '', salePrice: 0,
+    // WAS A HARDCODED EMPTY STRING, exactly like `boughtFrom` above: what the
+    // tech typed as the problem never left the ticket. See `intakeNotes`.
+    notes: intakeNotes(r.issue),
     deviceType: r.deviceType, brand: r.brand, model: r.model,
     storage: r.storage, color: r.color,
     batteryHealth: r.batteryHealth, condition: r.condition,
@@ -243,13 +297,46 @@ export function autoInventoryCandidate(
  * boxes the owner filled in.
  */
 export function unappliedOnAttach(
-  r: Pick<Repair, 'boughtFrom' | 'batteryHealth' | 'condition' | 'purchaseCost'>,
+  r: Pick<Repair, 'boughtFrom' | 'batteryHealth' | 'condition' | 'purchaseCost' | 'issue'>,
 ): string[] {
   const out: string[] = [];
   if (r.purchaseCost) out.push('Purchase Cost');
   if ((r.boughtFrom || '').trim()) out.push('Bought From');
   if ((r.batteryHealth || '').trim()) out.push('Battery Health');
   if ((r.condition || '').trim()) out.push('Condition');
+  // THE ISSUE TEXT IS ON THIS LIST FOR THE SAME REASON THE REST ARE. A create
+  // puts it in the record's notes (`intakeNotes`); an attach must not, because
+  // the existing record's notes are somebody's own and overwriting them is the
+  // worse of the two mistakes — and appending to them would let one device
+  // accumulate every ticket it ever had. Naming it here is what stops that
+  // being silent: the text is on the ticket, and the ticket is linked.
+  if ((r.issue || '').trim()) out.push('Issue notes');
+  return out;
+}
+
+/**
+ * WHAT THE NEW RECORD STILL NEEDS BEFORE IT CAN BE SOLD ON THE WEBSITE.
+ *
+ * The Shopify sync refuses any unit without a storage, a colour and a listable
+ * grade (domain/shopifyEligibility.ts), so a device born from a ticket with
+ * those boxes left blank is created, looks finished, and silently feeds the
+ * "no colour" and "not ready" counts on the Shopify panel until somebody goes
+ * looking for it.
+ *
+ * NOT A VALIDATION RULE, and deliberately not one. A tech at the counter may
+ * genuinely not know the storage yet, and refusing the save would buy a
+ * made-up "128GB" — the junk data costs more than the blank does. So this
+ * names what is missing AFTER the save succeeded and leaves the ticket saved.
+ *
+ * Labels are the form's own field labels, so the message names the boxes.
+ */
+export function missingForSale(
+  r: Pick<Repair, 'storage' | 'color' | 'condition'>,
+): string[] {
+  const out: string[] = [];
+  if (!(r.storage || '').trim()) out.push('Storage');
+  if (!(r.color || '').trim()) out.push('Color');
+  if (!(r.condition || '').trim()) out.push('Condition');
   return out;
 }
 
@@ -260,7 +347,14 @@ export function unappliedOnAttach(
 export type AutoInventoryNotice =
   | { kind: 'blocked'; message: string }
   | { kind: 'warning'; message: string }
-  | { kind: 'created'; sku: string }
+  | {
+      kind: 'created'; sku: string;
+      /**
+       * Fields the new record needs before the website will list it. The
+       * save already succeeded; this is a note, never a refusal.
+       */
+      missingForSale?: string[];
+    }
   | {
       kind: 'attached'; sku: string; previousStatus?: DeviceStatus;
       /** Intake details the owner typed that this attach left alone. */

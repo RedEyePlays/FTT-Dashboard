@@ -427,7 +427,7 @@ export const RepairsView: React.FC<Props> = (props) => {
    * toggle can be defaulted on.
    *
    * It is not `newRetail()`. A retail ticket has no batch, the toggle is gated
-   * on `isNew && privateBatch`, and App.tsx only evaluates auto-inventory for
+   * on `privateBatch && !inventoryId`, and App.tsx only evaluates auto-inventory for
    * `type === 'wholesale' && batchId` — so setting the flag in `newRetail()`
    * would have been a no-op that looked done.
    *
@@ -477,7 +477,17 @@ export const RepairsView: React.FC<Props> = (props) => {
     if (notice?.kind === 'blocked') { window.alert(notice.message); return; }
     setDrawer(null);
     if (notice?.kind === 'warning') window.alert(notice.message);
-    else if (notice?.kind === 'created') window.alert(`Added to inventory as SKU ${notice.sku}.`);
+    else if (notice?.kind === 'created') {
+      // SAID AFTER THE SAVE, NEVER INSTEAD OF IT. Storage, colour and grade
+      // are what the website needs (domain/autoInventory.ts's
+      // missingForSale); a tech who does not know them yet should still be
+      // able to save the ticket, and a blocked save buys a made-up "128GB".
+      const needs = notice.missingForSale?.length
+        ? `\n\nStill needed before this device can go on the website: ${notice.missingForSale.join(', ')}.`
+          + ' The record is saved either way — fill them in here or in Inventory when you know them.'
+        : '';
+      window.alert(`Added to inventory as SKU ${notice.sku}.${needs}`);
+    }
     else if (notice?.kind === 'attached') {
       const was = notice.previousStatus ? `, was: ${notice.previousStatus.replace(/_/g, ' ')}` : '';
       // An attach never rewrites the existing device's own record (see
@@ -1038,7 +1048,25 @@ const RepairDrawer: React.FC<{
   const removePart = (id: string) => set({ parts: (f.parts || []).filter(p => p.id !== id) });
   const isRetail = f.type === 'retail';
   const isInternal = f.type === 'internal';
-  const showDeviceDetail = isRetail || isInternal; // full device fields; wholesale keeps the minimal set
+  /**
+   * THE FULL DEVICE FIELDS — Storage, Color, Carrier, Passcode.
+   *
+   * GATED ON WHAT THE TICKET IS FOR, not on what kind of ticket it is. A
+   * private-batch ticket is neither retail nor internal, so ticking "Add this
+   * device to inventory" promised an inventory record while hiding the two
+   * boxes that record needs most: the Shopify sync refuses any unit without a
+   * storage, a colour and a grade, so every device born this way was
+   * unsellable until somebody retyped it by hand in Inventory.
+   *
+   * With the box UNTICKED a private-batch ticket keeps exactly today's
+   * minimal set — that is somebody else's device passing through and it needs
+   * no colour. An ordinary wholesale batch is unaffected either way.
+   *
+   * This is the ONLY use of this flag (deposit and balance are gated by
+   * `isRetail`, repair price by `showPayment`), so widening it cannot drag a
+   * customer-payment field onto an internal refurb.
+   */
+  const showDeviceDetail = isRetail || isInternal || !!f.wantsAutoInventory;
   const privateBatch = isPrivateBatch(batch);
   // Internal refurb: the shop's own stock, so there is nobody to take a
   // deposit from and nobody who can owe a balance. Reads `f`, not `initial`,
@@ -1220,7 +1248,14 @@ const RepairDrawer: React.FC<{
                 )}
               </div>
             )}
-            {isNew && privateBatch && (
+            {/* WHILE THERE IS STILL A RECORD TO MAKE, not only while the
+                ticket is new. The IMEI is normally scanned after the first
+                save, and until this changed the box and its three fields
+                vanished at that save — so the ticket kept asking for an
+                inventory record that nobody could any longer supply the
+                details for. Once a record exists (`inventoryId`) there is
+                nothing left to decide and the block goes, as before. */}
+            {privateBatch && !f.inventoryId && (
               <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800">
                 <label className="flex items-start gap-2 text-xs text-slate-600 dark:text-slate-300">
                   <input type="checkbox" className="mt-0.5" checked={!!f.wantsAutoInventory} onChange={e => set({ wantsAutoInventory: e.target.checked })} />
