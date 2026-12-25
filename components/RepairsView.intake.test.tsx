@@ -264,3 +264,204 @@ describe('the cash-drawer effect is untouched', () => {
     expect(v.text()).toContain('$180.00');
   });
 });
+
+/* ======================================================================== *
+ * THE FULL DEVICE FIELDS FOLLOW THE CHECKBOX, NOT THE BATCH
+ *
+ * Ticking the box promised an inventory record while hiding the two boxes
+ * that record needs most: the Shopify sync refuses any unit without a
+ * storage, a colour and a grade, so every device born this way was unsellable
+ * until somebody retyped it by hand in Inventory.
+ * ======================================================================== */
+
+/** The four fields `showDeviceDetail` gates, by their own labels. */
+const DETAIL = ['Storage', 'Color', 'Carrier (optional)', 'Passcode (optional)'];
+/** Customer-payment fields that must NEVER appear on a private-batch ticket. */
+const PAYMENT = ['Deposit', 'Balance Owing'];
+
+const shows = (v: ReturnType<typeof mount>, label: string) =>
+  v.labels().some(l => l.startsWith(label));
+
+describe('device detail on a private-batch ticket', () => {
+  it('TICKED — Storage, Color, Carrier and Passcode all render', () => {
+    const v = mount();
+    newTicketIn(v);
+    expect(v.autoBox()!.checked).toBe(true);
+    for (const label of DETAIL) expect(shows(v, label)).toBe(true);
+  });
+
+  it('UNTICKED — the minimal set, exactly as before', () => {
+    // Somebody else's device passing through needs no colour.
+    const v = mount();
+    newTicketIn(v);
+    check(v.autoBox()!);
+    expect(v.autoBox()!.checked).toBe(false);
+    for (const label of DETAIL) expect(shows(v, label)).toBe(false);
+  });
+
+  it('and it follows the box both ways, in one sitting', () => {
+    const v = mount();
+    newTicketIn(v);
+    check(v.autoBox()!);
+    expect(shows(v, 'Storage')).toBe(false);
+    check(v.autoBox()!);
+    expect(shows(v, 'Storage')).toBe(true);
+  });
+
+  it('THE DEPOSIT AND BALANCE STAY HIDDEN, ticked or not', () => {
+    // An internal refurb has no customer to take a deposit from. Widening
+    // device detail must not drag customer-payment fields back into view —
+    // they are gated by `isRetail`, which this does not touch.
+    const v = mount();
+    newTicketIn(v);
+    for (const label of PAYMENT) expect(shows(v, label)).toBe(false);
+    check(v.autoBox()!);
+    for (const label of PAYMENT) expect(shows(v, label)).toBe(false);
+  });
+});
+
+describe('an ordinary wholesale batch is untouched', () => {
+  it('no toggle, and the minimal device set', () => {
+    const v = mount({ batches: [batch({ private: false, companyName: 'Acme Wholesale' })] });
+    newTicketIn(v);
+    expect(v.autoBox()).toBeUndefined();
+    for (const label of DETAIL) expect(shows(v, label)).toBe(false);
+    for (const label of PAYMENT) expect(shows(v, label)).toBe(false);
+  });
+});
+
+describe('a ticket that has not got its record yet can still be filled in', () => {
+  // The IMEI is normally scanned AFTER the first save. Until this changed the
+  // box and its three fields vanished at that save, so the ticket kept asking
+  // for an inventory record nobody could any longer supply the details for.
+  const saved = (p: Partial<Repair> = {}): Repair => ({
+    id: 'r9', repairNumber: 'RPR-000009', type: 'wholesale', batchId: 'b1',
+    createdAt: 1, date: '2026-12-01', issue: 'No charge', repairPrice: 0,
+    status: 'received', wantsAutoInventory: true, ...p,
+  } as Repair);
+
+  const openSaved = (v: ReturnType<typeof mount>) => {
+    click(v.button('Wholesale Batches'));
+    const row = Array.from(v.host.querySelectorAll('div[class*="cursor-pointer"]'))
+      .find(d => (d.textContent || '').includes('BAT-0001'));
+    click(row);
+    // The list shows a row number and the issue, not the repair number, so
+    // the row is found by the issue text; its Edit button opens the drawer.
+    const ticketRow = Array.from(v.host.querySelectorAll('tr'))
+      .find(d => (d.textContent || '').includes('No charge'));
+    click(ticketRow?.querySelector('button[title="Edit"]') || undefined);
+  };
+
+  it('AN EXISTING TICKET WITH NO RECORD still offers the box and the fields', () => {
+    const v = mount({ repairs: [saved()] });
+    openSaved(v);
+    expect(v.autoBox()).toBeTruthy();
+    expect(v.aria('Bought From')).toBeTruthy();
+    for (const label of DETAIL) expect(shows(v, label)).toBe(true);
+  });
+
+  it('ONCE IT HAS ONE, there is nothing left to decide and the block goes', () => {
+    const v = mount({ repairs: [saved({ inventoryId: 'inv-1' })] });
+    openSaved(v);
+    expect(v.autoBox()).toBeUndefined();
+    expect(v.aria('Bought From')).toBeNull();
+  });
+});
+
+describe('what the ticket carries to the save', () => {
+  it('STORAGE, COLOUR AND BOUGHT FROM ALL REACH IT', async () => {
+    // The three the owner expects and the two the website refuses a unit
+    // without. What the created DEVICE then carries is asserted on the device
+    // itself in domain/autoInventory.test.ts.
+    const onSaveRepair = saveSpy();
+    const v = mount({ onSaveRepair });
+    newTicketIn(v);
+    typeInto(v.field('Storage')!, '256GB');
+    typeInto(v.field('Color')!, 'Midnight');
+    typeInto(v.aria('Bought From')!, 'Marketplace — Dev K');
+    // The issue is a textarea: neither the shared `field` finder nor its
+    // value setter (both input-only) reach it.
+    const issue = v.host.querySelector('textarea') as HTMLTextAreaElement;
+    const setArea = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!;
+    act(() => { setArea.call(issue, 'No charge'); issue.dispatchEvent(new Event('input', { bubbles: true })); });
+    click(v.button('Save'));
+    await act(async () => { await Promise.resolve(); });
+    expect(onSaveRepair).toHaveBeenCalled();
+    const saved = onSaveRepair.mock.calls[0][0];
+    expect(saved.storage).toBe('256GB');
+    expect(saved.color).toBe('Midnight');
+    expect(saved.boughtFrom).toBe('Marketplace — Dev K');
+    expect(saved.issue).toBe('No charge');
+    expect(saved.wantsAutoInventory).toBe(true);
+  });
+
+  it('A BLANK STORAGE AND COLOUR STILL SAVE — the save is never blocked', async () => {
+    // A tech at the counter may not know both, and refusing the save buys a
+    // made-up "128GB". The note comes after, from the created notice.
+    const onSaveRepair = saveSpy();
+    const v = mount({ onSaveRepair });
+    newTicketIn(v);
+    click(v.button('Save'));
+    await act(async () => { await Promise.resolve(); });
+    expect(onSaveRepair).toHaveBeenCalled();
+    expect(onSaveRepair.mock.calls[0][0].storage).toBeUndefined();
+    expect(onSaveRepair.mock.calls[0][0].color).toBeUndefined();
+  });
+});
+
+describe('the notice after a save that created a record', () => {
+  const created = (missingForSale?: string[]) =>
+    vi.fn((_r: Repair, _p?: Repair) =>
+      Promise.resolve({ kind: 'created', sku: 'FTT-000501', missingForSale } as AutoInventoryNotice));
+
+  it('SAYS WHAT IS STILL MISSING, after saying it saved', async () => {
+    const alert = vi.spyOn(window, 'alert').mockImplementation(() => {});
+    const v = mount({ onSaveRepair: created(['Storage', 'Color', 'Condition']) });
+    newTicketIn(v);
+    click(v.button('Save'));
+    await act(async () => { await Promise.resolve(); });
+    const said = alert.mock.calls[0][0] as string;
+    expect(said).toContain('Added to inventory as SKU FTT-000501');
+    expect(said).toContain('Storage, Color, Condition');
+    expect(said).toMatch(/website/i);
+    expect(said).toMatch(/saved either way/i);
+  });
+
+  it('and says nothing extra when the record is complete', async () => {
+    const alert = vi.spyOn(window, 'alert').mockImplementation(() => {});
+    const v = mount({ onSaveRepair: created([]) });
+    newTicketIn(v);
+    click(v.button('Save'));
+    await act(async () => { await Promise.resolve(); });
+    expect(alert.mock.calls[0][0]).toBe('Added to inventory as SKU FTT-000501.');
+  });
+});
+
+describe('retail and internal tickets are untouched', () => {
+  it('A RETAIL TICKET still has the full device set AND its payment fields', () => {
+    // `showDeviceDetail` was already true for retail; widening it must not
+    // change what retail shows, in either direction.
+    const v = mount();
+    click(v.button('New Ticket'));
+    for (const label of DETAIL) expect(shows(v, label)).toBe(true);
+    for (const label of PAYMENT) expect(shows(v, label)).toBe(true);
+    // And no add-to-inventory box: a retail ticket has no batch.
+    expect(v.autoBox()).toBeUndefined();
+  });
+
+  it('AN INTERNAL REFURB keeps its device set and its missing payment fields', () => {
+    const internal: Repair = {
+      id: 'r-int', repairNumber: 'RPR-000777', type: 'internal', batchId: '',
+      createdAt: 1, date: '2026-12-01', issue: 'Battery swap', repairPrice: 0,
+      status: 'received',
+    } as Repair;
+    const v = mount({ repairs: [internal] });
+    // The tickets list shows the device name and the repair number.
+    const row = Array.from(v.host.querySelectorAll('div[class*="cursor-pointer"]'))
+      .find(d => (d.textContent || '').includes('RPR-000777'));
+    click(row);
+    for (const label of DETAIL) expect(shows(v, label)).toBe(true);
+    // The shop's own stock: nobody to take a deposit from.
+    for (const label of PAYMENT) expect(shows(v, label)).toBe(false);
+  });
+});
