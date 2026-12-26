@@ -46,6 +46,8 @@ let root: ReturnType<typeof createRoot>;
 
 interface Opts {
   users?: AppUser[];
+  /** Override the move's effective date, to land a gap on a DST boundary. */
+  nextBoundaryISO?: string;
   payCycle?: 'weekly' | 'biweekly';
   todayISO?: string;
   onSetPayGroup?: (uid: string, g: 'A' | 'B', from: string, catchUp: CatchUpTreatment) => void;
@@ -71,7 +73,7 @@ function mount(opts: Opts = {}) {
         onCancelPayGroupMove={opts.onCancelPayGroupMove || vi.fn()}
         onSetPayGroupCatchUp={opts.onSetPayGroupCatchUp || vi.fn()}
         payCycle={opts.payCycle || 'biweekly'}
-        nextBoundaryISO={BOUNDARY}
+        nextBoundaryISO={opts.nextBoundaryISO || BOUNDARY}
         payAnchorISO={ANCHOR}
         todayISO={opts.todayISO || TODAY}
       />,
@@ -225,6 +227,10 @@ describe('moving somebody offers the choice about the gap', () => {
     const text = v.text();
     expect(text).toContain(BOUNDARY);
     expect(text).toContain('7 days between the two schedules');
+    // 2026-03-08 is the last day the gap covers — the period ends at the
+    // first instant of 2026-03-09 — and March 8 2026 is
+    // the spring-forward day, so a flat 24-hour step printed 2026-03-07 here
+    // and contradicted the "7 days" sentence directly above it.
     expect(text).toContain('2026-03-02 → 2026-03-08');
   });
 
@@ -243,6 +249,66 @@ describe('moving somebody offers the choice about the gap', () => {
     const v = openDialog();
     expect(v.text()).toContain('One period of 21 days');
     expect(v.text()).toContain('2026-03-02 → 2026-03-22');
+  });
+
+  /* ---------------- The two days a year a day is not 24 hours ---------------- */
+
+  it('SPRING FORWARD — the sentence and the range underneath it agree', () => {
+    // March 8 2026 is the spring-forward day in Toronto, and the gap's last
+    // day. `fmt(end - 86_400_000)` printed 2026-03-07 here, so the dialog
+    // said "The 7 days between the two schedules" directly above a range
+    // that spanned six. The count rounds and was always right; the range was
+    // the half that was wrong.
+    const v = openDialog();
+    const text = v.text();
+    expect(text).toContain('7 days between the two schedules');
+    expect(text).toContain('2026-03-02 → 2026-03-08');
+    expect(text).not.toContain('2026-03-07');
+  });
+
+  it('FALL BACK — the 25-hour day, same agreement', () => {
+    // 2026-10-26 is a group A boundary; the gap runs to the first instant of
+    // 2026-11-02, so it covers up to and including November 1 — the day the
+    // clocks go back.
+    const v = openDialog({ nextBoundaryISO: '2026-10-26' });
+    const text = v.text();
+    expect(text).toContain('7 days between the two schedules');
+    expect(text).toContain('2026-10-26 → 2026-11-01');
+  });
+
+  it('AND THE FOLDED OPTION GETS BOTH — it had the identical flaw', () => {
+    // Easy to fix in one place and miss in the other: all three ranges go
+    // through one helper now.
+    expect(openDialog().text()).toContain('2026-03-02 → 2026-03-22');
+    const fall = openDialog({ nextBoundaryISO: '2026-10-26' });
+    expect(fall.text()).toContain('One period of 21 days');
+    expect(fall.text()).toContain('2026-10-26 → 2026-11-15');
+  });
+
+  it('THE FOLDED RANGE ENDING ON THE SPRING-FORWARD DAY', () => {
+    // The decisive case for the folded option, and the one a careless fix
+    // misses: its range must END on a 23-hour day, not merely contain one.
+    // Moving on 2026-02-16 folds into a period that ends at the first instant
+    // of 2026-03-09, so its last day is March 8 — the day the clocks move.
+    // The flat step printed 2026-03-07.
+    const v = openDialog({ nextBoundaryISO: '2026-02-16' });
+    expect(v.text()).toContain('One period of 21 days');
+    expect(v.text()).toContain('2026-02-16 → 2026-03-08');
+    expect(v.text()).not.toContain('2026-03-07');
+  });
+
+  it('and the folded range ending on the fall-back day', () => {
+    const v = openDialog({ nextBoundaryISO: '2026-10-12' });
+    expect(v.text()).toContain('2026-10-12 → 2026-11-01');
+  });
+
+  it('a gap nowhere near a DST change is unchanged', () => {
+    // 2026-06-08 is a group A boundary in a month with no clock change: this
+    // is what the old arithmetic got right, and must still get right.
+    const v = openDialog({ nextBoundaryISO: '2026-06-08' });
+    expect(v.text()).toContain('7 days between the two schedules');
+    expect(v.text()).toContain('2026-06-08 → 2026-06-14');
+    expect(v.text()).toContain('2026-06-08 → 2026-06-28');
   });
 
   it('NO DOLLAR FIGURE — those hours have not been worked yet', () => {

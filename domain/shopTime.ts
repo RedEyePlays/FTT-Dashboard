@@ -140,6 +140,43 @@ export const fromZonedInput = (value: string, zone: string | undefined): number 
   return guess;
 };
 
+/* ---------------- Half-open ranges on screen ---------------- */
+
+/**
+ * THE LAST DAY A HALF-OPEN RANGE ACTUALLY INCLUDES, as a shop-zone date.
+ *
+ * Pay periods are `[start, end)`: `end` is the first instant of the NEXT
+ * period, so the last day somebody is paid for is the day before it. Three
+ * places rendered that as `toISODate(end - 86_400_000)`, and both halves of
+ * that were wrong.
+ *
+ * SUBTRACTING 86,400,000 ms IS NOT SUBTRACTING A DAY. On the spring-forward
+ * day a calendar day is 23 hours, so a flat 24-hour step lands on the day
+ * BEFORE the one wanted: a gap ending 2026-03-09 in Toronto rendered as
+ * 2026-03-07. The dialog said "The 7 days between the two schedules" — that
+ * count rounds, and so survived — and then printed a 6-day range under it.
+ *
+ * AND `toISODate` READS THE VIEWER'S CLOCK, so the same period showed
+ * different dates to two people in different places.
+ *
+ * The fix is neither a different constant nor calendar arithmetic: it is the
+ * last INSTANT the range contains, read as a date in the shop's zone. One
+ * millisecond back from `end` is inside the range by definition, whatever the
+ * day's length, and `isoDateInZone` does the rest. There is no DST case to
+ * get right because no duration is ever added or subtracted.
+ *
+ * A range that ends part-way through a day (nothing here does, but the name
+ * promises an answer) correctly reports THAT day: the last instant it
+ * contains is on it.
+ *
+ * `zone` is OPTIONAL, and omitting it means the device's zone. That is the
+ * right answer for a timestamp that was BUILT from the device's clock — see
+ * the call site in UsersView, where passing a shop zone would make the screen
+ * disagree with the payroll record the period is keyed by.
+ */
+export const lastDayInRange = (endMs: number, zone?: string): string =>
+  isoDateInZone(endMs - 1, zone);
+
 /* ---------------- Naming the zone on screen ---------------- */
 
 /**
